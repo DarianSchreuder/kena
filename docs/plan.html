@@ -50,7 +50,7 @@
   <div class="wrap">
     <h1>Kena</h1>
     <p class="sub" style="font-size:1.15rem;color:var(--ink);margin-bottom:.3rem"><i>Kena</i> (Sesotho: "enter / come in"): tap-in attendance and discipline for SA-SAMS schools</p>
-    <p class="sub">Project plan for review · working name · Android, offline-first, single school · 20 December 2026</p>
+    <p class="sub">Project plan for review · working name · Android, offline-first, single school · 22 December 2026</p>
     <nav>
       <a href="#context">Context</a><a href="#cards">1. Cards &amp; readers</a><a href="#features">2. Features</a>
       <a href="#arch">3. Architecture</a><a href="#sasams">4. SA-SAMS</a><a href="#roadmap">5. Roadmap</a><a href="#costs">6. Costs</a><a href="#verify">Verification</a>
@@ -61,7 +61,7 @@
 <main>
 <section id="context">
   <h2>Context</h2>
-  <p>Teachers currently capture attendance and discipline by hand. That data must end up in <b>SA-SAMS</b>, the DBE's Windows desktop school administration system (installed per school, synced to the province). The goal is <b>Kena</b>, an Android app where teachers tap a learner's card to mark attendance or log a discipline incident. Data is collected offline and exported in a form SA-SAMS can import.</p>
+  <p>Teachers currently capture attendance and discipline by hand. That data must end up in <b>SA-SAMS</b>, the DBE's Windows desktop school administration system (installed per school, synced to the province). The goal is <b>Kena</b>, an Android app where teachers tap a learner's card to mark attendance or log a discipline incident. Data is collected offline and turned into <b>capture packs</b> that the clerk enters into SA-SAMS, which has no import for this data (see §4).</p>
   <div class="grid">
     <div class="tile"><h4>📱 Android only</h4><p>Cheaper devices, open NFC and USB access.</p></div>
     <div class="tile"><h4>🏫 One high school, Free State</h4><p>500 learners, 25 teachers, Grades 8–12. A local hub on the school network, no cloud needed.</p></div>
@@ -125,7 +125,7 @@
     <li><code>NfcSource</code> reads 13.56 MHz cards and tags (MIFARE, NTAG, DESFire, NFC stickers) with the phone's own NFC: NFC‑A/B/F/V, skipping NDEF, no sound or popups. It stores the UID as hex and is hidden on phones without NFC.</li>
   </ol>
   <ul>
-    <li><b>Both sources run at the same time:</b> on any scan screen, whichever card is presented is accepted.</li>
+    <li><b>All sources can be active together:</b> on any scan screen, whichever card is presented is accepted. The camera runs only while the QR scanner is open, to save battery.</li>
     <li><b>ID namespaces:</b> <code>QR:&lt;token&gt;</code> for QR codes, <code>LF:&lt;id&gt;</code> for 125 kHz and <code>HF:&lt;uid&gt;</code> for NFC, so the different kinds never clash.</li>
     <li><b>One card, two IDs:</b> when a hybrid card is linked, its QR token and its 125 kHz chip ID are both linked to the learner in one step: scan the QR, then tap the chip.</li>
     <li><b>Several cards per learner:</b> e.g. a hybrid card plus an NFC sticker. Replacing a lost card is easy: link the new card and deactivate the old one.</li>
@@ -136,7 +136,8 @@
 </section>
 
 <section id="features">
-  <h2>2. Core features (MVP)</h2>
+  <h2>2. Core features</h2>
+  <p>Gate mode (3) and reports (7) arrive in Phase 2. Everything else is in the Phase 1 MVP (see §5).</p>
   <ol>
     <li><b>Learner enrolment:</b> import the class lists from SA-SAMS (Excel/CSV export), then link each card by tapping it next to the learner's name.</li>
     <li><b>Class register:</b> teacher picks the class or period, learners tap in, and anyone who hasn't tapped shows as absent. Teacher can override (late, excused, absent with a reason code).</li>
@@ -153,7 +154,7 @@
   <h2>3. Architecture (single school, offline-first)</h2>
   <ul>
     <li><b>Android app:</b> Kotlin + Jetpack Compose. A <code>CardScanner</code> combines <code>QrCameraSource</code>, <code>KeyboardWedgeSource</code> and <code>NfcSource</code> into one stream of normalised card IDs, with manual entry as the fallback. Room (SQLite) stores everything on the phone, and WorkManager syncs in the background.</li>
-    <li><b>School hub:</b> a small service on the school's admin PC (the same PC that runs SA-SAMS) or a cheap mini-PC. Phones sync to it over the school Wi-Fi/LAN, so no internet is needed. The hub merges data from all phones and produces the SA-SAMS import files.</li>
+    <li><b>School hub:</b> a small service on the school's admin PC (the same PC that runs SA-SAMS) or a cheap mini-PC. Phones sync to it over the school Wi-Fi/LAN, so no internet is needed. The hub merges data from all phones and produces the SA-SAMS capture packs.</li>
     <li><b>Sync:</b> events can only be added, never overwritten (each has a UUID and timestamp), so data from several phones merges with no conflicts.</li>
     <li><b>Security and POPIA:</b> learner data belongs to minors. Encrypt the database on the phone, require a teacher PIN or login, keep audit trails, keep data in SA, and allow remote wipe for a lost phone.</li>
   </ul>
@@ -217,7 +218,7 @@
     <li><b>Optional later, capture assistant:</b> a helper on the admin PC that types the entries into SA-SAMS's own screens, like a person would. SA-SAMS still checks every entry. Test it on a <b>copy</b> of the database first. It is fragile: an SA-SAMS update can break it.</li>
     <li><b>Never write directly to the SA-SAMS <code>.mdb</code>:</b> there is no spec, it could corrupt the school's data or break the provincial submission, and the vendors that try still report incompatibilities. Reading it is also unnecessary, because the official Excel export covers the app's needs.</li>
     <li><b>Registers and audit:</b> keep printing the SA-SAMS-generated bound registers until the district approves electronic capture. The app can print an app-generated register in the same layout as a backup or cross-check. <b>Ask the district</b> whether app-captured attendance is acceptable as source evidence.</li>
-    <li><b>Modernised SA-SAMS:</b> keep the export layer separate (<code>SasamsExporter</code> interface), so a future web or API connection can replace the capture packs. Ask NECT or the DBE whether third-party integration is planned. If this is a <b>primary school</b>, it may join the 2026–27 rollout.</li>
+    <li><b>Modernised SA-SAMS:</b> keep the export layer separate (<code>SasamsExporter</code> interface), so a future web or API connection can replace the capture packs. Ask NECT or the DBE whether third-party integration is planned.</li>
   </ol>
 
   <h3>Still to confirm (Phase 0)</h3>
@@ -232,9 +233,9 @@
 
 <section id="roadmap">
   <h2>5. Phased roadmap</h2>
-  <div class="phase"><b>Phase 0<br><small>1–2 weeks</small></b><div>Test printed QR cards in a classroom, test a sample reader and cards, confirm the SA-SAMS import format, agree incident categories with the school's code of conduct.</div></div>
-  <div class="phase"><b>Phase 1<br><small>MVP · 4–6 weeks</small></b><div>Enrolment, card printing (QR) and linking (QR, HID and NFC), class register, discipline log, offline storage, import of the SA-SAMS Excel export (menu 16.3), SA-SAMS capture packs.</div></div>
-  <div class="phase"><b>Phase 2</b><div>School hub and LAN sync across many phones, gate mode, reports.</div></div>
+  <div class="phase"><b>Phase 0<br><small>1–2 weeks</small></b><div>Test printed QR cards in a classroom, test a sample reader and cards, work through the §4 "Still to confirm" list, check the SA-SAMS Excel export (menu 16.3), agree incident categories with the school's code of conduct.</div></div>
+  <div class="phase"><b>Phase 1<br><small>MVP · re-estimate after Phase 0</small></b><div>Enrolment, card printing (QR) and linking (QR, HID and NFC), class register, discipline log, learner lookups, offline storage, import of the SA-SAMS Excel export (menu 16.3). A <b>basic school hub</b> on the admin PC with LAN sync from all teachers' phones, which produces the SA-SAMS capture packs. Encrypted storage, teacher PIN or login, and an audit trail from the start, because real learner data is used.</div></div>
+  <div class="phase"><b>Phase 2</b><div>Gate mode, reports (including class-skipping and chronic-absence alerts), and hub hardening: backups, device management and remote wipe.</div></div>
   <div class="phase"><b>Phase 3</b><div>Parent notifications, dashboards, demerit thresholds.</div></div>
 </section>
 
