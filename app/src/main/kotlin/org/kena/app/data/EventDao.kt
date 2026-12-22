@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.encodeToString
 import org.kena.core.DeviceId
 import org.kena.core.Event
@@ -67,6 +68,46 @@ abstract class EventDao {
 
     @Query("SELECT * FROM event WHERE syncState = 'REFUSED' ORDER BY sequence")
     abstract suspend fun refused(): List<EventRow>
+
+    /** [skip] are events the hub could not take in this run; they must not hold up the rest. */
+    @Query("SELECT * FROM event WHERE syncState = 'WAITING' AND id NOT IN (:skip) ORDER BY sequence LIMIT :limit")
+    abstract suspend fun waitingExcept(skip: Collection<String>, limit: Int): List<EventRow>
+
+    @Query("SELECT count(*) FROM event WHERE syncState = 'WAITING' AND deviceId = :device")
+    abstract suspend fun waitingCountOf(device: String): Int
+
+    @Query("SELECT count(*) FROM event WHERE syncState = 'WAITING'")
+    abstract fun watchWaitingCount(): Flow<Int>
+
+    @Query("SELECT * FROM event WHERE syncState = 'REFUSED' ORDER BY sequence DESC")
+    abstract fun watchRefused(): Flow<List<EventRow>>
+
+    /**
+     * One person's register events for [date], plus everything that replaces something, because a withdrawal
+     * carries no date of its own. Refused events are left out: the hub does not have them.
+     */
+    @Query(
+        "SELECT * FROM event WHERE personId = :person AND syncState != 'REFUSED' " +
+            "AND (sessionDate = :date OR replaces IS NOT NULL)",
+    )
+    abstract suspend fun ofDate(person: String, date: String): List<EventRow>
+
+    @Query(
+        "SELECT * FROM event WHERE personId = :person AND syncState != 'REFUSED' " +
+            "AND (sessionDate = :date OR replaces IS NOT NULL)",
+    )
+    abstract fun watchDate(person: String, date: String): Flow<List<EventRow>>
+
+    /** As [ofDate], for one learner's history. */
+    @Query(
+        "SELECT * FROM event WHERE personId = :person AND syncState != 'REFUSED' " +
+            "AND (learnerId = :learner OR replaces IS NOT NULL)",
+    )
+    abstract fun watchLearner(person: String, learner: String): Flow<List<EventRow>>
+
+    /** The hub lost events after being restored, so they have to be sent again. */
+    @Query("UPDATE event SET syncState = 'WAITING' WHERE syncState = 'STORED' AND deviceId = :device AND sequence > :last")
+    abstract suspend fun rewind(device: String, last: Long): Int
 
     @Query("UPDATE event SET syncState = 'STORED', refusal = NULL WHERE id = :id")
     protected abstract suspend fun markStored(id: String)

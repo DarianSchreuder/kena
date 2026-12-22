@@ -1,128 +1,87 @@
 package org.kena.app
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.kena.app.data.KenaDatabase
-import org.kena.app.data.Setting
-import org.kena.app.sync.HubClient
-import org.kena.core.CertificatePin
+import org.kena.app.data.StoredReaderFormats
+import org.kena.app.scan.CardScanner
+import org.kena.app.scan.ReaderFormats
+import org.kena.app.ui.AppContainer
+import org.kena.app.ui.Kena
+import org.kena.app.ui.NoCardScanner
+import org.kena.app.ui.Root
+import org.kena.core.LfFormat
 
-/** M0 check screen: proves the encrypted database and the hub connection. Replaced by pairing in M2. */
+/** The one place that says which scanner the app uses. Tests put a fake one here. */
+var createScanner: (ComponentActivity, ReaderFormats) -> CardScanner = { _, _ -> NoCardScanner() }
+
 class MainActivity : ComponentActivity() {
+    private lateinit var scanner: CardScanner
+    private var app by mutableStateOf<AppContainer?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keeps learner details out of screenshots and the list of recent apps.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
+        scanner = createScanner(this, formats())
         setContent {
-            MaterialTheme {
-                Surface(Modifier.fillMaxSize()) {
-                    CheckScreen(
-                        initialUrl = intent.getStringExtra("hubUrl").orEmpty(),
-                        initialPin = intent.getStringExtra("hubPin").orEmpty(),
-                        openDatabase = ::countLaunch,
-                        hasPermission = ::mayUseLocalNetwork,
-                    )
-                }
+            app?.let { Root(it, scanner) } ?: Text("Opening…", Modifier.safeDrawingPadding())
+        }
+        lifecycleScope.launch {
+            val opened = Kena.container(applicationContext)
+            app = opened
+            while (true) {
+                opened.lock.check()
+                delay(5000)
             }
         }
     }
 
-    private suspend fun countLaunch(): Int = withContext(Dispatchers.IO) {
-        val database = KenaDatabase.open(applicationContext)
-        try {
-            val count = (database.settings().get("launches")?.toInt() ?: 0) + 1
-            database.settings().put(Setting("launches", count.toString()))
-            count
-        } finally {
-            database.close()
-        }
+    /** The scanner is made before the database is open, so the formats are looked up only when needed. */
+    private fun formats() = object : ReaderFormats {
+        private suspend fun stored() = StoredReaderFormats(Kena.container(applicationContext).db.settings())
+        override suspend fun get(reader: String) = stored().get(reader)
+        override suspend fun save(reader: String, format: LfFormat) = stored().save(reader, format)
     }
 
-    private fun mayUseLocalNetwork() = Build.VERSION.SDK_INT < 37 ||
-        checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
-}
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        scanner.onKeyEvent(event) || super.dispatchKeyEvent(event)
 
-@Composable
-private fun CheckScreen(
-    initialUrl: String,
-    initialPin: String,
-    openDatabase: suspend () -> Int,
-    hasPermission: () -> Boolean,
-) {
-    var url by rememberSaveable { mutableStateOf(initialUrl) }
-    var pin by rememberSaveable { mutableStateOf(initialPin) }
-    var databaseResult by remember { mutableStateOf("Opening…") }
-    var hubResult by remember { mutableStateOf("Not checked") }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        databaseResult = describe { "Encrypted database OK, opened ${openDatabase()} time(s)" }
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        app?.lock?.used()
     }
 
-    fun check() {
-        hubResult = "Connecting…"
-        scope.launch {
-            hubResult = describe {
-                val status = HubClient(url.trim(), CertificatePin.parse(pin)).status()
-                "Connected to ${status.service}, protocol ${status.protocolVersion}"
-            }
-        }
-    }
-    val askPermission = rememberLauncherForActivityResult(RequestPermission()) { granted ->
-        if (granted) check() else hubResult = "Kena needs local network access to reach the hub"
+    override fun onStart() {
+        super.onStart()
+        app?.lock?.shown()
     }
 
-    Column(
-        Modifier.safeDrawingPadding().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text("Kena", style = MaterialTheme.typography.headlineLarge)
-        Text(databaseResult)
-        OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("Hub address") })
-        OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(), label = { Text("Certificate fingerprint") })
-        Button(onClick = {
-            if (hasPermission()) check() else askPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        }) { Text("Check connection") }
-        Text(hubResult)
+    override fun onStop() {
+        app?.lock?.hidden()
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        scanner.resume()
+    }
+
+    override fun onPause() {
+        scanner.pause()
+        super.onPause()
     }
 }
-
-private suspend fun describe(action: suspend () -> String): String =
-    try {
-        action()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        "Failed: ${e.message ?: e.javaClass.simpleName}"
-    }

@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 /** Small local settings. */
@@ -23,6 +24,12 @@ interface SettingDao {
 
     @Query("SELECT value FROM setting WHERE name = :name")
     suspend fun get(name: String): String?
+
+    @Query("SELECT value FROM setting WHERE name = :name")
+    fun watch(name: String): Flow<String?>
+
+    @Query("DELETE FROM setting WHERE name = :name")
+    suspend fun remove(name: String)
 }
 
 @Dao
@@ -32,6 +39,18 @@ interface HubLinkDao {
 
     @Query("SELECT * FROM hub_link WHERE id = 1")
     suspend fun get(): HubLinkRow?
+
+    @Query("SELECT * FROM hub_link WHERE id = 1")
+    fun watch(): Flow<HubLinkRow?>
+
+    @Query("UPDATE hub_link SET url = :url, clockOffsetMillis = :offsetMillis WHERE id = 1")
+    suspend fun reached(url: String, offsetMillis: Long)
+
+    @Query("UPDATE hub_link SET url = :url WHERE id = 1")
+    suspend fun setUrl(url: String)
+
+    @Query("UPDATE hub_link SET cursor = :cursor WHERE id = 1")
+    suspend fun setCursor(cursor: Long)
 }
 
 @Database(
@@ -45,6 +64,7 @@ abstract class KenaDatabase : RoomDatabase() {
     abstract fun settings(): SettingDao
     abstract fun hubLink(): HubLinkDao
     abstract fun events(): EventDao
+    abstract fun school(): SchoolDao
 
     companion object {
         /** Opens the encrypted database. Do not call on the main thread. */
