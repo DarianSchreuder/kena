@@ -3,6 +3,7 @@ package org.kena.hub.data
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
+import java.sql.SQLException
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -12,28 +13,41 @@ internal class Db(private val connection: Connection) : AutoCloseable {
 
     fun <T> read(block: () -> T): T = lock.withLock(block)
 
-    /** One transaction, rolled back on any error. A write inside a write joins it. */
+    /** Kept here and not read from the connection, which may be left in either state when the disk fails. */
+    private var writing = false
+
+    /**
+     * One transaction, rolled back on any error. A write inside a write joins it. SQLite ends the transaction by
+     * itself on some errors, such as a full disk. Cleaning up then fails too, which must not hide the first error.
+     */
     fun <T> write(block: () -> T): T = lock.withLock {
-        if (!connection.autoCommit) return block()
-        connection.autoCommit = false
+        if (writing) return block()
+        writing = true
         try {
+            connection.autoCommit = false
             block().also { connection.commit() }
         } catch (e: Throwable) {
             runCatching { connection.rollback() }
             throw e
         } finally {
-            connection.autoCommit = true
+            writing = false
+            runCatching { connection.autoCommit = true }
         }
     }
 
-    /** Undoes only [block] if it fails, and leaves the surrounding transaction usable. */
+    /** Undoes only [block] if it fails, and leaves the surrounding transaction usable if there still is one. */
     fun <T> savepoint(block: () -> T): T = write {
         val point = connection.setSavepoint()
         try {
             block().also { connection.releaseSavepoint(point) }
         } catch (e: Throwable) {
-            connection.rollback(point)
-            connection.releaseSavepoint(point)
+            try {
+                connection.rollback(point)
+                connection.releaseSavepoint(point)
+            } catch (undo: SQLException) {
+                // The transaction is gone, so nobody may go on in it: always throw a database error.
+                throw if (e is SQLException) e else undo.apply { addSuppressed(e) }
+            }
             throw e
         }
     }

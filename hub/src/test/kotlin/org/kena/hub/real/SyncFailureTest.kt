@@ -12,7 +12,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import org.kena.core.AttendanceStatus
@@ -307,13 +306,8 @@ class SyncFailureTest {
         assertAllStored(phone)
     }
 
-    /**
-     * The protocol wants `503` for a full disk, on which a phone blames no event. The hub answers `500`: SQLite
-     * has already rolled the transaction back, so `Db.savepoint`'s own rollback throws `SQLITE_ERROR ... no
-     * transaction is active`, which replaces the disk error. Remove `@Disabled` once that is fixed.
-     */
+    /** On 503 a phone blames no event. SQLite ends the transaction itself here, which must not hide the disk error. */
     @Test
-    @Disabled("Known fault in hub/data/Db.kt: a full disk is answered with 500")
     fun `a full disk is answered with 503`() {
         val codes = fillDisk(phoneWithBacklog())
         assertTrue(codes.all { it == 200 || it == 503 }, "${codes.groupingBy { it }.eachCount()}")
