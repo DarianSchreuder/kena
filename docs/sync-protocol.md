@@ -70,6 +70,8 @@ JPEG only, at most 1 MB, else `413` or `415`. The hub makes its own smaller copy
 
 After a restore, the hub may lack events that phones already marked as stored. The hub therefore gives each phone the highest sequence number it holds in the `X-Kena-Last-Sequence` header of every `/v1/changes` reply. The phone sets its later stored events back to waiting, but only those made with its current device ID.
 
+**So each sync downloads before it uploads**, and downloads again after an upload that stored something. Uploading first would raise the hub's highest number and hide the gap. It would also send corrections before the lost originals they name.
+
 The hub makes `reset` work like this. A restore moves the counter and every `changed_at` up to a new base, far above anything handed out before. A cursor above the counter, or between 0 and the base, then gets `reset = true` with no records and `cursor = 0`.
 
 ## Time
