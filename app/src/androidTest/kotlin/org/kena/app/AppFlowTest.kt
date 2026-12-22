@@ -1,0 +1,297 @@
+package org.kena.app
+
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.time.LocalDate
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.kena.app.data.timed
+import org.kena.app.ui.Kena
+import org.kena.app.ui.watchSchool
+import org.kena.core.AttendanceStatus
+import org.kena.core.CardId
+import org.kena.core.LfCard
+import org.kena.core.MadeUpSchool
+import org.kena.core.Payload
+import org.kena.core.Register
+import org.kena.core.SessionKey
+import org.kena.core.buildRegister
+
+/** The teacher's main jobs, on the real screens with a scanner held by the test. */
+@RunWith(AndroidJUnit4::class)
+class AppFlowTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
+
+    private lateinit var phone: TestPhone
+    private lateinit var activity: ActivityScenario<MainActivity>
+    private val scanner = FakeCardScanner()
+    private val original = createScanner
+
+    private val learners = MadeUpSchool.learners
+    private val group = MadeUpSchool.registerClasses[0]
+    private val session = SessionKey(group.id, LocalDate.now())
+    private fun name(n: Int) = "${learners[n].firstNames} ${learners[n].surname}"
+
+    /** The QR card of learner [n]. */
+    private fun card(n: Int) = MadeUpSchool.cards[2 * n].card
+
+    @Before
+    fun open() = runBlocking {
+        phone = TestPhone()
+        // Nothing listens here: these tests are about working without the hub.
+        FakeHub().use { phone.link(it) }
+        phone.download()
+        phone.app.pins.set("4826")
+        phone.app.lock.unlock()
+        Kena.install(phone.app)
+        createScanner = { _, _ -> scanner }
+        activity = ActivityScenario.launch(MainActivity::class.java)
+        see("Take a register")
+    }
+
+    @After
+    fun close() {
+        activity.close()
+        createScanner = original
+        Kena.install(null)
+        phone.close()
+    }
+
+    private fun see(text: String) = compose.waitUntil("$text to show", 10_000) {
+        compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun await(what: String, check: suspend () -> Boolean) =
+        compose.waitUntil(what, 10_000) { runBlocking { check() } }
+
+    /** Buttons on scrolling screens may be below the edge. */
+    private fun press(text: String) {
+        see(text)
+        val node = compose.onAllNodesWithText(text).onFirst()
+        runCatching { node.performScrollTo() }
+        node.performClick()
+    }
+
+    private fun scrollList(text: String) =
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(text, substring = true))
+
+    /** The screen that reads cards may still be opening, and Compose draws only while the test waits this way. */
+    private fun scan(card: CardId) {
+        compose.waitUntil("a screen that reads cards", 10_000) { scanner.listening }
+        scanner.scan(card)
+    }
+
+    private fun openRegister() {
+        press("Take a register")
+        press(group.name)
+        see("Not recorded 25")
+    }
+
+    private fun register(): Register = runBlocking {
+        val events = phone.db.events().ofDate("teacher-01", session.date.toString()).map { it.timed() }
+        buildRegister(session, group.members, events)
+    }
+
+    private fun status(n: Int) = register().learners[learners[n].id]?.status
+
+    private suspend fun payloads() = phone.db.events().waiting(100).map { it.timed().event.payload }
+
+    @Test
+    fun rollCallWithScansOverrideSubmitAndCorrection() {
+        openRegister()
+
+        scan(card(0))
+        see("Present 1 ·")
+        scan(card(0))
+        see("Already marked present")
+        assertEquals(1, runBlocking { phone.db.events().waitingCount() })
+
+        compose.onNode(isToggleable()).performClick()
+        scan(card(1))
+        see("Late 1 ·")
+
+        // Unmarked learners are not shown as absent.
+        see("Absent 0 · Excused 0 · Not recorded 23")
+
+        scrollList(name(2))
+        compose.onNodeWithText(name(2)).performClick()
+        press("Mark excused")
+        await("excused") { status(2) == AttendanceStatus.EXCUSED }
+
+        scrollList("Submit register")
+        press("Submit register")
+        see("22 without a mark will be recorded as absent")
+        assertEquals(null, status(3))
+        press("Submit")
+        await("submitted") { register().submitted }
+        assertEquals(AttendanceStatus.ABSENT, status(3))
+        assertEquals(AttendanceStatus.PRESENT, status(0))
+
+        // The learner arrives after all.
+        scan(card(3))
+        await("corrected") { status(3) == AttendanceStatus.LATE }
+
+        activity.recreate()
+        // The list comes back where it was, further down.
+        compose.waitUntil("the list to show", 10_000) {
+            compose.onAllNodes(hasScrollToNodeAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        scrollList("Submitted. You can still correct marks.")
+        assertEquals(AttendanceStatus.LATE, status(3))
+    }
+
+    @Test
+    fun aLearnerFromOutsideTheGroupIsAskedAbout() {
+        openRegister()
+
+        scan(card(25))
+        see("Not in this group")
+        assertEquals(0, runBlocking { phone.db.events().waitingCount() })
+        press("Do not mark")
+        assertEquals(0, runBlocking { phone.db.events().waitingCount() })
+
+        scan(card(25))
+        press("Mark anyway")
+        await("marked") { status(25) == AttendanceStatus.PRESENT }
+    }
+
+    @Test
+    fun aCardThatFitsTwoLearnersIsChosenByPhoto() {
+        openRegister()
+
+        scan(LfCard.of(1, 24))
+        see("Which learner is this?")
+        assertEquals(0, runBlocking { phone.db.events().waitingCount() })
+        // The list behind the question shows the name too; the question is drawn last.
+        compose.onAllNodesWithText(name(1)).onLast().performClick()
+
+        await("marked") { status(1) == AttendanceStatus.PRESENT }
+        assertEquals(null, status(0))
+    }
+
+    @Test
+    fun recreationKeepsTheMarksAndTheOpenQuestion() {
+        openRegister()
+        scan(card(0))
+        see("Present 1 ·")
+        scrollList("Submit register")
+        press("Submit register")
+
+        activity.recreate()
+
+        see("Submit register?")
+        assertEquals(AttendanceStatus.PRESENT, status(0))
+        press("Not yet")
+        assertFalse(register().submitted)
+    }
+
+    @Test
+    fun whileLockedScansAreIgnoredAndTypingSurvives() {
+        press("My groups")
+        press("New group")
+        see("Add by name or class")
+        compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput("Chess club")
+
+        phone.app.lock.lock()
+        see("Kena is locked")
+        compose.waitUntil("scanning to stop", 10_000) { !scanner.listening }
+        compose.onNodeWithText("Chess club").assertDoesNotExist()
+
+        compose.onNode(hasSetTextAction()).performTextInput("4826")
+        press("Unlock")
+        see("Chess club")
+        see("In this group: 0")
+    }
+
+    @Test
+    fun aGroupIsMadeByScanning() {
+        press("My groups")
+        press("New group")
+        see("Add by name or class")
+        compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput("Chess")
+
+        scan(card(0))
+        see("${name(0)} added")
+        scan(card(0))
+        see("already in the group")
+        scan(card(1))
+        see("In this group: 2")
+        press("Save group")
+
+        await("saved") { payloads().filterIsInstance<Payload.GroupSaved>().size == 1 }
+        val saved = runBlocking { payloads().single() as Payload.GroupSaved }
+        assertEquals("Chess", saved.name)
+        assertEquals(listOf(learners[0].id, learners[1].id), saved.members)
+        see("Chess (2)")
+    }
+
+    @Test
+    fun anIncidentIsLoggedCorrectedAndALevelFiveWaits() {
+        press("Log incident")
+        see("Incident: who?")
+        scan(card(0))
+        see("Misconduct, level 5")
+        press("D501 · Serious misconduct")
+        press("Check and save")
+        see("it waits for the principal")
+        press("Save incident")
+
+        await("saved") { payloads().isNotEmpty() }
+        val incident = runBlocking { payloads().single() as Payload.Incident }
+        assertEquals(learners[0].id, incident.learner)
+        assertEquals(5, incident.level)
+        assertEquals(50, incident.points)
+
+        press("Find learner")
+        scan(card(0))
+        see("Level 5: the principal decides")
+        // A teacher may not withdraw it.
+        see("Only the principal can withdraw")
+        compose.onNodeWithText("Withdraw").assertDoesNotExist()
+    }
+
+    @Test
+    fun aCardOfAnotherLearnerIsRefused() {
+        press("Find learner")
+        see("Name or class")
+        compose.onNode(hasSetTextAction()).performTextInput(name(0))
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(name(1)).fetchSemanticsNodes().isEmpty() }
+        // The search box shows the name too; the learner's row comes after it.
+        compose.onAllNodesWithText(name(0)).onLast().performClick()
+        press("Link a card")
+        see("Scan the cards to link")
+
+        scan(card(1))
+        see("Refused: this card belongs to ${name(1)}")
+
+        val fresh = LfCard.of(0x0A00005555L, 40)
+        scan(fresh)
+        see("added.")
+        press("Save")
+
+        await("linked") { payloads().isNotEmpty() }
+        assertEquals(listOf(fresh), runBlocking { (payloads().single() as Payload.CardLinked).cards })
+        await("shown at once") { phone.db.watchSchool().first().cards.any { it.card == fresh } }
+    }
+}
