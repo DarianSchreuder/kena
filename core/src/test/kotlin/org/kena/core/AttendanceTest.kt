@@ -255,6 +255,14 @@ class AttendanceTest {
     }
 
     @Test
+    fun `a mark the hub could not store holds back only that learner in that register`() {
+        val register = register(timed("1", submitted(ann, ben), at = 1))
+        val lost = setOf(MarkKey(rollCall, ann), MarkKey(periodTwo, ben))
+        assertEquals(DailyResult.NotReady(DailyResult.Why.MARK_NOT_STORED), register.dailyResult(ann, lost))
+        assertEquals(DailyResult.Absent(null, excused = false), register.dailyResult(ben, lost))
+    }
+
+    @Test
     fun `a period register gives no daily result`() {
         val register = buildRegister(periodTwo, members, listOf(timed("1", submitted(ann, session = periodTwo), at = 1)))
         assertFailsWith<IllegalArgumentException> { register.dailyResult(ann) }
