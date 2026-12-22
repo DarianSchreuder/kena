@@ -12,7 +12,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
-/** Small local settings. The learner and event tables follow in M1. */
+/** Small local settings. */
 @Entity(tableName = "setting")
 data class Setting(@PrimaryKey val name: String, val value: String)
 
@@ -25,9 +25,26 @@ interface SettingDao {
     suspend fun get(name: String): String?
 }
 
-@Database(entities = [Setting::class], version = 1)
+@Dao
+interface HubLinkDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(link: HubLinkRow)
+
+    @Query("SELECT * FROM hub_link WHERE id = 1")
+    suspend fun get(): HubLinkRow?
+}
+
+@Database(
+    entities = [
+        Setting::class, HubLinkRow::class, EventRow::class, LearnerRow::class, GroupRow::class,
+        GroupMemberRow::class, CardRow::class, PersonRow::class, IncidentCodeRow::class,
+    ],
+    version = 1,
+)
 abstract class KenaDatabase : RoomDatabase() {
     abstract fun settings(): SettingDao
+    abstract fun hubLink(): HubLinkDao
+    abstract fun events(): EventDao
 
     companion object {
         /** Opens the encrypted database. Do not call on the main thread. */

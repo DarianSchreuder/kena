@@ -1,6 +1,6 @@
 # Kena Phase 1 build plan
 
-Status: M0 done, 22 December 2026. M1 is next. Product scope and SA-SAMS research are in [plan.html](plan.html).
+Status: M0 and M1 done, 22 December 2026. M2 is next; start with [handover-m2.md](handover-m2.md). Product scope and SA-SAMS research are in [plan.html](plan.html).
 
 ## 1. Goal
 
@@ -43,7 +43,7 @@ docs/      Plans, sync protocol, clerk and teacher guides
 ### Card IDs
 - Formats: `QR:<token>`, `LF:<id>`, `HF:<uid>`.
 - A QR token is random, uppercase letters and digits only, with a fixed prefix and a check character. Keyboard scanners can then type it reliably, and misreads are rejected.
-- 125 kHz IDs keep every bit the reader gave, plus the lower 24 bits for matching. If the 24-bit match finds two learners, the app asks the teacher and never guesses.
+- 125 kHz IDs keep every bit the reader gave, plus the lower 24 bits for matching. If the 24-bit match finds two learners, the app asks the teacher and never guesses. This includes a match with a blocked card.
 - An active card belongs to one learner. The hub refuses duplicates.
 
 ### Attendance
@@ -56,20 +56,23 @@ docs/      Plans, sync protocol, clerk and teacher guides
 ### Events and corrections
 - Attendance marks, session submissions and incidents are append-only events: UUID, device, teacher, device sequence number, time and payload.
 - A correction is a new event that points to the one it replaces. Nothing is edited or deleted, which gives the audit trail.
-- If two teachers mark the same learner in one session, both events are kept, the later one by hub-adjusted time applies, and the hub flags the conflict.
+- If two teachers mark the same learner in one session, both events are kept, the later one by hub-adjusted time applies, and the hub flags the conflict. A learner with conflicting roll call marks is left out of the capture pack until the clerk resolves it.
+- Teachers can correct only their own events. The clerk, principal and designated person can correct anyone's.
 - Phones record their clock offset from the hub at each sync, so a wrong phone clock can be detected.
 
 ### Discipline
 - Incident codes, levels and points are copied from the school's SA-SAMS menu 1.11.
-- Only the principal or a designated person can confirm a level 5 incident. A teacher can report one, and it stays pending until then.
+- Only the principal or a designated person can confirm a level 5 incident. A teacher can report one, and it stays pending until then. Only they can change that decision, or withdraw or lower a level 5 incident.
 
 ## 5. Sync and security
 
-- **Pairing:** the hub shows a one-time QR code with its address, certificate fingerprint and a short-lived pairing code. The phone then trusts only that certificate and receives its own revocable device token.
+The full protocol is in [sync-protocol.md](sync-protocol.md).
+
+- **Pairing:** each phone belongs to one person, chosen on the hub. The hub shows a one-time QR code with its address, certificate fingerprint and a short-lived pairing code. The phone then trusts only that certificate and receives its own revocable device token.
 - **Finding the hub:** last known address, then network discovery (mDNS), then typing the address. School routers may block discovery.
 - **Upload:** `POST /v1/events` in batches. Repeats are safe because the hub ignores UUIDs it already has. A phone marks events as synced only after the hub confirms they are stored.
 - **Download:** `GET /v1/changes?since=<cursor>` for learners, groups, cards, codes and teachers.
-- **Phone:** encrypted database with its key protected by Android Keystore, teacher PIN, auto-lock, no Android backup, no learner data in logs.
+- **Phone:** encrypted database with its key protected by Android Keystore, teacher PIN (set on the phone and never sent to the hub), auto-lock, no Android backup, no learner data in logs.
 - **Hub:** separate clerk, principal and admin logins. Admin pages are reachable from the hub PC only. BitLocker is recommended for the PC.
 - **Lost phone:** revoke its token on the hub. Data on the phone stays encrypted; remote wipe is Phase 2.
 - **Backup:** the hub makes a nightly encrypted copy to a folder or USB drive the school chooses. This basic version belongs in Phase 1, because losing the hub PC would lose real records.

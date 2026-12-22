@@ -46,6 +46,7 @@ dependencies {
     implementation(libs.sqlcipher)
     implementation(libs.sqlite)
 
+    androidTestImplementation(testFixtures(project(":core")))
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.androidx.test.junit)

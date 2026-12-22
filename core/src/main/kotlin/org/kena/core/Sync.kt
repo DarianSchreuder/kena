@@ -1,0 +1,126 @@
+package org.kena.core
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+
+/** The only JSON settings to use for sync. Unknown fields are skipped, so hub and app can be updated separately. */
+val KenaJson = Json { ignoreUnknownKeys = true }
+
+const val MAX_EVENTS_PER_UPLOAD = 500
+
+/** Contents of the pairing QR code on the hub's screen. */
+@Serializable
+data class PairingInvite(val url: String, val pin: String, val code: String)
+
+@Serializable
+data class PairRequest(val code: String, val deviceName: String, val sentAtMillis: Long)
+
+/** [token] is shown once. The hub keeps only its hash. A phone belongs to one person. */
+@Serializable
+data class PairReply(val device: DeviceId, val person: PersonId, val token: String, val hubTimeMillis: Long)
+
+/** Events stay as raw JSON here, so one the hub cannot read does not block the others. */
+@Serializable
+data class UploadRequest(val sentAtMillis: Long, val events: List<JsonObject>) {
+    companion object {
+        fun of(sentAtMillis: Long, events: List<Event>) =
+            UploadRequest(sentAtMillis, events.map { KenaJson.encodeToJsonElement(it).jsonObject })
+    }
+}
+
+@Serializable
+enum class RefusalReason {
+    UNREADABLE, WRONG_DEVICE, WRONG_PERSON, SEQUENCE_REUSED, ID_REUSED, NOT_ALLOWED, INVALID,
+}
+
+@Serializable
+data class Refusal(val index: Int, val id: EventId?, val reason: RefusalReason)
+
+/**
+ * [stored] includes events the hub already had. The phone keeps refused events and shows them to the
+ * teacher. An event in neither list must be sent again.
+ */
+@Serializable
+data class UploadReply(val stored: List<EventId>, val refused: List<Refusal>, val hubTimeMillis: Long)
+
+/** With [reset], the phone first clears its copies of these records. It never clears its own events. */
+@Serializable
+data class ChangesReply(
+    val cursor: Long,
+    val more: Boolean,
+    val hubTimeMillis: Long,
+    val reset: Boolean = false,
+    val learners: List<Learner> = emptyList(),
+    val groups: List<Group> = emptyList(),
+    val cards: List<LinkedCard> = emptyList(),
+    val people: List<Person> = emptyList(),
+    val codes: List<IncidentCode> = emptyList(),
+)
+
+sealed interface Received {
+    data class Readable(val event: Event) : Received
+    data class Refused(val refusal: Refusal) : Received
+}
+
+/** Reads one uploaded event and checks everything that needs no database. */
+fun receive(index: Int, raw: JsonObject, device: DeviceId, person: Person): Received {
+    fun refuse(id: EventId?, reason: RefusalReason) = Received.Refused(Refusal(index, id, reason))
+    val event = try {
+        KenaJson.decodeFromJsonElement<Event>(raw)
+    } catch (e: RuntimeException) { // Bad JSON shape, date, card ID or period.
+        val id = (raw["id"] as? JsonPrimitive)?.takeIf { it.isString }?.let { EventId(it.content) }
+        return refuse(id, RefusalReason.UNREADABLE)
+    }
+    return when {
+        event.device != device -> refuse(event.id, RefusalReason.WRONG_DEVICE)
+        event.person != person.id -> refuse(event.id, RefusalReason.WRONG_PERSON)
+        !event.isValid() -> refuse(event.id, RefusalReason.INVALID)
+        event.payload is Payload.IncidentReview && !person.role.mayConfirmLevel5 ->
+            refuse(event.id, RefusalReason.NOT_ALLOWED)
+        else -> Received.Readable(event)
+    }
+}
+
+/**
+ * Teachers may correct only their own events. The replacement must be about the same thing. Only someone who
+ * may confirm level 5 incidents can change a review, or withdraw or lower a level 5 incident.
+ *
+ * [schoolLevel] is the level in the hub's own list, as for [buildIncidents].
+ */
+fun mayReplace(
+    original: Event,
+    replacement: Event,
+    author: Person,
+    schoolLevel: (code: String) -> Int?,
+): Boolean {
+    if (replacement.replaces != original.id || original.payload is Payload.Withdrawn) return false
+    if (original.person != author.id && !author.role.mayCorrectOthers) return false
+    val old = original.payload
+    if (!author.role.mayConfirmLevel5) {
+        fun Payload.isLevel5() = this is Payload.Incident && (level == 5 || schoolLevel(code) == 5)
+        if (old is Payload.IncidentReview || old.isLevel5() && !replacement.payload.isLevel5()) return false
+    }
+    return when (val new = replacement.payload) {
+        is Payload.Withdrawn -> true
+        is Payload.Attendance -> old is Payload.Attendance && old.session == new.session && old.learner == new.learner
+        is Payload.Submitted -> old is Payload.Submitted && old.session == new.session
+        is Payload.Incident -> old is Payload.Incident && old.learner == new.learner
+        is Payload.IncidentReview -> old is Payload.IncidentReview && old.incident == new.incident
+        is Payload.GroupSaved -> old is Payload.GroupSaved && old.group == new.group
+        is Payload.CardLinked, is Payload.CardBlocked -> false
+    }
+}
+
+private fun Event.isValid(): Boolean = sequence > 0 && id.value.isNotBlank() && replaces != id && when (val p = payload) {
+    is Payload.Withdrawn -> replaces != null
+    is Payload.Submitted -> p.roster.isNotEmpty() && p.roster.distinct().size == p.roster.size
+    is Payload.Incident -> p.code.isNotBlank() && (p.level == null || p.level in 1..5)
+    is Payload.CardLinked -> p.cards.isNotEmpty() && p.cards.none { it is HfCard && it.changesEveryTap }
+    is Payload.GroupSaved -> p.name.isNotBlank()
+    is Payload.Attendance, is Payload.IncidentReview, is Payload.CardBlocked -> true
+}
