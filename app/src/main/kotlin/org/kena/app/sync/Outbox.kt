@@ -16,6 +16,10 @@ import org.kena.core.UploadReply
  * The hub answers `503`, or not at all, when it is in trouble itself: then this stops, and no event is blamed. When
  * it answers `500`, the events are sent in smaller and smaller parts until the one it fails on is alone. That one is
  * set aside only if, in several syncs, the hub stored other events and still failed on this one twice.
+ *
+ * After [MAX_IN_A_ROW] such events without a success between them this takes the hub to be in trouble and stops, so
+ * that an outage starting halfway is not blamed on them. If that many really are bad they are never set aside, and
+ * each sync ends as failed; new events still go before them.
  */
 internal class Outbox(
     private val events: EventDao,
@@ -61,10 +65,13 @@ internal class Outbox(
         while (true) {
             val rows = load()
             val held = heldBack(rows, tooBig + failing.keys)
-            // Those the hub failed on before go last, together with what depends on them.
+            // Those the hub failed on before go last, together with what depends on them. Of those, registers go after
+            // the marks, also marks made later: one of them may turn out to be stuck.
             val doubtful = heldBack(rows, rows.filter { it.triedMillis != null }.map { it.id })
+            val registers = mutableSetOf<String>()
+            rows.forEach { if (it.id in doubtful && (it.isSubmission || it.replaces in registers)) registers += it.id }
             val ready = rows.filter { it.syncState == SyncState.WAITING && it.id !in held }
-                .sortedBy { it.id in doubtful }.take(size)
+                .sortedWith(compareBy({ it.id in doubtful }, { it.id in registers })).take(size)
             if (ready.isEmpty()) return
             val order = ready.withIndex().associate { it.value.id to it.index }
             val batch = fitting(events.byIds(order.keys).sortedBy { order.getValue(it.id) })
@@ -164,6 +171,8 @@ internal class Outbox(
 /** The event as it was made. */
 internal fun EventRow.raw(): JsonObject = KenaJson.decodeFromString(json)
 
+private val Unsent.isSubmission get() = sessionDate != null && learnerId == null
+
 /**
  * [stuck] and everything that must not go without them. A correction needs its original, or the hub refuses it for
  * good. A submitted register needs every mark in it: without one, a learner marked present would count as absent. A
@@ -176,8 +185,7 @@ internal fun heldBack(rows: List<Unsent>, stuck: Collection<String>): Set<String
     val incomplete = rows.filter { it.id in held && it.sessionDate != null && it.learnerId != null && it.refusal != HUB_HAS_COPY }
         .mapTo(mutableSetOf()) { it.session() }
     rows.forEach { row ->
-        val submission = row.sessionDate != null && row.learnerId == null
-        if (submission && row.session() in incomplete || row.replaces in held) held += row.id
+        if (row.isSubmission && row.session() in incomplete || row.replaces in held) held += row.id
     }
     return held
 }

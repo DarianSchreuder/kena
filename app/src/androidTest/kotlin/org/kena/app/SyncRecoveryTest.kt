@@ -350,7 +350,66 @@ class SyncRecoveryTest {
         assertEquals(listOf(correction, 2L), arrived.filter { it == 2L || it == correction })
     }
 
+    @Test
+    fun aRegisterIsNotTriedASecondTimeOnceAMarkInItIsStuck() = runBlocking {
+        phone.download()
+        val session = SessionKey(group.id, LocalDate.now())
+        phone.app.registers.mark(session, learners[0].id, AttendanceStatus.ABSENT, null) // 1
+        sync()
+        phone.app.registers.submit(session, group.members) // 2
+        record() // 3
+        bad += listOf(2L, 4L)
+        val normal = hub.onUpload!!
+        hub.onUpload = { events ->
+            normal(events).also {
+                // The hub fails on the register once. Meanwhile the teacher corrects a mark, and it fails on that.
+                if (events.singleOrNull()?.sequence == 2L && bad.remove(2L)) {
+                    runBlocking { phone.app.registers.mark(session, learners[0].id, AttendanceStatus.PRESENT, null) } // 4
+                }
+            }
+        }
+
+        assertTrue(sync() is SyncOutcome.Failed)
+
+        assertEquals(listOf(1L, 3L), hubNumbers())
+        bad.clear()
+        assertEquals(SyncOutcome.Done, sync())
+        assertEquals(listOf(4L, 2L), arrived.takeLast(2))
+    }
+
+    @Test
+    fun aCorrectionSetAsideIsNotTriedAgainWhileItsLostOriginalIsStuck() = runBlocking {
+        val original = record().single() // 1
+        phone.app.recorder.record(Payload.Withdrawn("Made-up mistake"), original.id) // 2
+        bad += 2
+        untilSetAside(2)
+        // Restored from before the original, which the hub now fails on.
+        hub.stored.remove(original.id.value)
+        bad.clear()
+        bad += 1
+
+        later(Outbox.RETRY_MILLIS + 60_000)
+        uploads.clear()
+        sync()
+        assertTrue("$uploads", uploads.isNotEmpty() && uploads.all { it == listOf(1L) })
+
+        bad.clear()
+        assertEquals(SyncOutcome.Done, sync())
+        assertEquals(listOf(1L, 2L), arrived.takeLast(2))
+    }
+
     // A hub in trouble.
+
+    @Test
+    fun aLoneEventIsNotBlamedWhileNothingElseIsStored() = runBlocking {
+        record()
+        bad += 1
+
+        repeat(6) { assertTrue(sync() is SyncOutcome.Failed) }
+
+        assertEquals(SyncState.WAITING, row(1).syncState)
+        assertEquals(0, row(1).tries)
+    }
 
     @Test
     fun anOutageNeverSetsAnythingAside() = runBlocking {
@@ -557,6 +616,31 @@ class SyncRecoveryTest {
             sync()
             assertEquals(listOf(4, 4), new.carrySizes)
             assertEquals(listOf(added.id.value), new.stored.keys.toList())
+        }
+    }
+
+    @Test
+    fun troubleWhileHandingOverIsNotReportedAsDone() = runBlocking {
+        phone.download()
+        val old = record(3)
+        FakeHub().use { new ->
+            new.pairDevice = "device-2"
+            new.pairPerson = "person-77"
+            new.mayCarry = true
+            assertEquals(PairOutcome.Done, pair(new))
+            for ((code, words) in listOf(500 to "1 record(s). They stay", 413 to "1 record(s) are too big")) {
+                new.carried.clear()
+                new.onCarry = { events -> if (events.any { it.id == old[1].id }) new.error(code) else null }
+
+                val outcome = sync()
+
+                assertTrue("$code: $outcome", outcome is SyncOutcome.Failed && words in outcome.message)
+                assertEquals("$code", setOf(old[0].id.value, old[2].id.value), new.carried.keys)
+                assertEquals("$code", SyncState.WAITING, row(2).syncState)
+            }
+            new.onCarry = null
+            assertEquals(SyncOutcome.Done, sync())
+            assertEquals(3, new.carried.size)
         }
     }
 

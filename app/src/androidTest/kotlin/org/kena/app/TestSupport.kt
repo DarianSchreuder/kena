@@ -83,6 +83,9 @@ class FakeHub : Closeable {
     val carriedNames = mutableSetOf<CarriedName>()
     val carrySizes = mutableListOf<Int>()
 
+    /** Replaces the normal handling of a handover. */
+    var onCarry: ((List<Event>) -> MockResponse?)? = null
+
     /** Replaces the normal answer about what is stored. */
     var onStored: (() -> MockResponse)? = null
     var pairStatus = 200
@@ -177,6 +180,7 @@ class FakeHub : Closeable {
         if (!mayCarry) return error(403)
         val body = KenaJson.decodeFromString<CarriedRequest>(request.body!!.utf8())
         val events = body.events.map { KenaJson.decodeFromJsonElement<Event>(it) }
+        onCarry?.invoke(events)?.let { return it }
         events.forEachIndexed { i, event -> carried[event.id.value] = body.events[i] }
         carriedNames += body.names
         carrySizes += events.size
