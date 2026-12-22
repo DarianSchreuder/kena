@@ -37,6 +37,9 @@ data class StoredEvent(
     val timeUncertain: Boolean,
 )
 
+/** One record from a lost hub. [device] is the phone's ID here. */
+data class CarriedRow(val id: String, val device: String, val json: String, val accepted: Boolean, val note: String?)
+
 /**
  * The real hub (`org.kena.hub.MainKt`) as its own process, listening on 127.0.0.1 only, with its data in [folder].
  *
@@ -197,6 +200,11 @@ class HubProcess(
         event.id.value to
             StoredEvent(event, it.getString(3), it.getString(4), it.getLong(5), it.getLong(6), it.getBoolean(7))
     }.toMap()
+
+    /** What phones handed over from a lost hub, exactly as kept, with why it was left behind. */
+    fun carried(): List<CarriedRow> = query("SELECT id, device_id, json, accepted_millis IS NOT NULL, note FROM carried_event") {
+        CarriedRow(it.getString(1), it.getString(2), it.getString(3), it.getBoolean(4), it.getString(5))
+    }
 
     override fun close() = kill()
 

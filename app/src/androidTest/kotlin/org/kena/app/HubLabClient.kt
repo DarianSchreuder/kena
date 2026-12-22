@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.Closeable
 import java.net.InetSocketAddress
 import java.net.Socket
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
@@ -27,11 +28,12 @@ class HubLabClient(private val hub: String) : Closeable {
     }
     private val replies = socket.getInputStream().bufferedReader()
 
-    /** Strings, numbers and booleans only. Throws if the lab answers with an error. */
+    /** Strings, numbers, booleans and ready-made JSON. Throws if the lab answers with an error. */
     fun ask(what: String, vararg fields: Pair<String, Any>): JsonObject {
         val command = JsonObject(
             (listOf("do" to what, "hub" to hub) + fields).associate { (name, value) ->
                 name to when (value) {
+                    is JsonElement -> value
                     is Boolean -> JsonPrimitive(value)
                     is Number -> JsonPrimitive(value)
                     else -> JsonPrimitive(value.toString())

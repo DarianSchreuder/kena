@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.Socket
 import java.nio.file.Path
 import java.time.LocalDate
+import kotlin.concurrent.thread
 import kotlin.io.path.readBytes
 import kotlin.io.path.readText
 import kotlin.test.AfterTest
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -25,6 +27,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.io.TempDir
 import org.kena.core.AttendanceStatus
+import org.kena.core.CarriedKind
+import org.kena.core.CarriedName
+import org.kena.core.CarriedRequest
 import org.kena.core.CertificatePin
 import org.kena.core.ElsewhereRecords
 import org.kena.core.Event
@@ -38,6 +43,7 @@ import org.kena.core.Payload
 import org.kena.core.PreviousPairing
 import org.kena.core.QrCard
 import org.kena.core.SessionKey
+import org.kena.core.UploadReply
 
 /** The commands the app's tests use from the emulator, tried here over the same socket with a simulated phone. */
 class HubLabTest {
@@ -241,6 +247,118 @@ class HubLabTest {
         val reply = pair(allowed.text("code"))
         assertEquals(200, reply.code)
         assertTrue(KenaJson.decodeFromString<PairReply>(reply.text).carryOver)
+    }
+
+    /** Hands [events] over as the app does, with what the lost hub's IDs meant. */
+    private fun SimPhone.carry(from: SimPhone, events: List<Event>) {
+        val names = from.learners.values.map {
+            CarriedName(CarriedKind.LEARNER, it.id.value, "${it.surname}, ${it.firstNames}", it.sasamsNumber)
+        } + from.groups.values.map { CarriedName(CarriedKind.REGISTER_CLASS, it.id.value, it.name) } +
+            from.people.values.map { CarriedName(CarriedKind.PERSON, it.id.value, it.name) }
+        val raw = events.map { KenaJson.encodeToJsonElement(it).jsonObject }
+        val reply = send("POST", "/v1/carried", KenaJson.encodeToString(CarriedRequest(now(), raw, names)))
+        assertEquals(events.map { it.id }, KenaJson.decodeFromString<UploadReply>(reply.text).stored)
+    }
+
+    private fun sendForm(path: String, hub: String, vararg fields: Pair<String, String>): String = send(
+        buildJsonObject {
+            put("do", "send")
+            put("hub", hub)
+            put("path", path)
+            put("fields", buildJsonObject { fields.forEach { (k, v) -> put(k, v) } })
+        },
+    ).also { assertTrue(it.getValue("ok").jsonPrimitive.boolean, "$path: $it") }.text("text")
+
+    @Test
+    fun `records from a lost hub are accepted through its pages, and an unknown learner is only listed`() {
+        ask("fresh", "surnames" to "00105=Renamed", "numbers" to "00118=90118")
+        val old = phone()
+        old.mark("00101", AttendanceStatus.ABSENT, "Clinic visit")
+        old.mark("00102", AttendanceStatus.PRESENT)
+        old.mark("00105", AttendanceStatus.LATE)
+        old.record(Payload.Submitted(old.rollCall("8A"), old.groups.getValue(old.rollCall("8A").group).members))
+        old.mark("00116", AttendanceStatus.PRESENT, className = "8B")
+        old.mark("90118", AttendanceStatus.PRESENT, className = "8B")
+        old.record(Payload.Submitted(old.rollCall("8B"), old.groups.getValue(old.rollCall("8B").group).members))
+        ask("kill")
+        ask("fresh", hub = "new")
+
+        val invite = send(buildJsonObject { put("do", "invite"); put("hub", "new"); put("person", TEACHER); put("carryOver", true) })
+        val port = ask("info", hub = "new").number("proxyPort")
+        val phone = SimPhone(CertificatePin.parse(invite.text("pin")), port)
+        assertEquals(
+            200, phone.tryPair(PairingInvite(invite.text("url"), invite.text("pin"), invite.text("code")), PreviousPairing(old.device, old.person, old.unsent)),
+        )
+        phone.sync()
+        phone.carry(old, old.recorded.values.toList())
+
+        fun carried() = ask("carried", hub = "new").rows("carried")
+        assertEquals(
+            old.recorded.values.associateBy { it.id.value },
+            carried().associate { it.text("id") to KenaJson.decodeFromString<Event>(it.text("json")) },
+        )
+        fun states() = ask("registers", "date" to "$today", hub = "new").rows("registers").associate { it.text("class") to it.text("state") }
+        assertEquals(setOf("Not started"), states().values.toSet())
+        assertEquals(0, ask("info", hub = "new").number("phoneEvents"))
+        val page = ask("page", "path" to "/carried", hub = "new").text("text")
+        assertTrue("Renamed, Eden (00105)" in page && "Rooibos, Rain (90118)" in page, page)
+
+        fun accept() = sendForm("/carried/accept", "new", "device" to phone.device.value, "person" to old.person.value)
+        accept().let { assertTrue("3 records accepted. 4 are still waiting" in it, it) }
+        assertEquals("Not submitted: 2 marks", states()["8A"])
+        assertEquals("Not submitted: 1 marks", states()["8B"])
+        assertEquals(emptyList(), ask("pack", "date" to "$today", hub = "new").rows("absent"))
+
+        fun match(oldNumber: String, new: String) = sendForm(
+            "/carried/match", "new", "device" to phone.device.value, "kind" to "LEARNER", "old" to old.learner(oldNumber).value, "new" to new,
+        )
+        match("00105", phone.learner("00105").value)
+        accept().let { assertTrue("2 records accepted. 2 are still waiting" in it, it) }
+        assertTrue(states().getValue("8A").startsWith("Submitted"))
+        fun pack() = ask("pack", "date" to "$today", hub = "new")
+        // Everyone in 8A without a mark, and the one marked absent.
+        val absent = listOf("00101", "00103", "00104") + (106..115).map { "00$it" }
+        assertEquals(absent, pack().rows("absent").map { it.text("number") }.sorted())
+        assertEquals("Not submitted: 1 marks", states()["8B"])
+
+        match("90118", "not-here")
+        accept().let { assertTrue("2 records accepted." in it && "still waiting:" !in it, it) }
+        assertTrue(states().getValue("8B").startsWith("Submitted"))
+        // The learner of that name here was not on the register, so nobody knows about them; they are not absent.
+        assertTrue(pack().rows("absent").none { it.text("number") == "00118" })
+        val open = pack().rows("notReady").map { it.text("learner") to it.text("why") }
+        assertEquals(2, open.size, "$open")
+        assertTrue(open.any { "Rooibos, Rain" in it.first && "not on the register" in it.second }, "$open")
+        assertTrue(open.any { "1 on this register are not in the learner list" in it.second }, "$open")
+        assertTrue("A learner the hub does not know" in ask("page", "path" to "/problems", hub = "new").text("text"))
+        assertTrue(carried().all { it.text("accepted") == "true" })
+        assertEquals(old.recorded.keys.map { it.value }.toSet(), ask("rows", hub = "new").rows("rows").map { it.text("id") }.toSet())
+    }
+
+    @Test
+    fun `the hub is killed once enough has arrived, and nothing passes after a dropped reply if so asked`() {
+        val phone = phone()
+        phone.mark("00101", AttendanceStatus.PRESENT)
+        ask("proxy", "mode" to "dropReply", "then" to "offline")
+        repeat(2) { assertFailsWith<IOException> { phone.sync() } }
+        assertEquals(1, ask("info").number("phoneEvents"))
+        assertEquals(1, phone.unsent)
+        ask("proxy", "mode" to "pass")
+        phone.sync()
+
+        phone.mark("00102", AttendanceStatus.PRESENT)
+        val before = ask("info").text("fromPhones").toLong()
+        val sending = thread { runCatching { phone.sync() } }
+        assertEquals("false", ask("killAt", "events" to "2").text("alive"))
+        sending.join()
+        ask("start")
+        phone.sync()
+        val row = ask("rows").rows("rows").last()
+        assertEquals(phone.recorded.keys.last().value, row.text("id"))
+        assertEquals(listOf("2", "false"), listOf(row.text("sequence"), row.text("uncertain")))
+        val info = ask("info")
+        assertTrue(info.text("fromPhones").toLong() > before)
+        assertEquals(listOf(2, 0, 0), listOf(info.number("phoneEvents"), info.number("refused"), info.number("failed")))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package org.kena.hub.real
 
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -45,6 +46,23 @@ private fun json(value: Any?): JsonElement = when (value) {
     is Map<*, *> -> JsonObject(value.entries.associate { it.key.toString() to json(it.value) })
     is Iterable<*> -> JsonArray(value.map(::json))
     else -> error("Cannot write ${value::class}")
+}
+
+/** The class list with other surnames or numbers for some learners. Both maps go from the number in the file. */
+private fun changed(workbook: ByteArray, surnames: Map<String, String>, numbers: Map<String, String>): ByteArray {
+    val open = (surnames.keys + numbers.keys).toMutableSet()
+    val out = ByteArrayOutputStream()
+    WorkbookFactory.create(ByteArrayInputStream(workbook)).use { book ->
+        for (row in book.getSheetAt(0)) {
+            val number = row.getCell(0)?.let(DataFormatter()::formatCellValue) ?: continue
+            if (!open.remove(number)) continue
+            surnames[number]?.let { row.getCell(1).setCellValue(it) }
+            numbers[number]?.let { row.getCell(0).setCellValue(it) }
+        }
+        book.write(out)
+    }
+    require(open.isEmpty()) { "Not in the class list: $open" }
+    return out.toByteArray()
 }
 
 /** One school's hub: the real process, its admin at the pages, and the proxy that phones go through. */
@@ -224,6 +242,16 @@ private class LabHub(private val folder: Path, workbook: ByteArray) : AutoClosea
             row.cells().let { mapOf("class" to it[0], "state" to it[1], "by" to it[2]) }
         }
 
+    /** SIGKILL as soon as the hub holds [enough] phone events. */
+    fun killAt(enough: Int) {
+        val end = System.nanoTime() + 60_000_000_000
+        while (phoneEvents() < enough) {
+            check(System.nanoTime() < end) { "Only ${phoneEvents()} of $enough events came" }
+            Thread.sleep(1)
+        }
+        hub.kill()
+    }
+
     fun phoneEvents(): Int = hub.count("event", "device_id NOT LIKE 'hub-%'")
 
     override fun close() {
@@ -249,16 +277,19 @@ private class LabHub(private val folder: Path, workbook: ByteArray) : AutoClosea
  *
  * | do | also takes | answers |
  * |---|---|---|
- * | `fresh` | | a new, empty hub under that name, set up; answers as `info`. An older one of that name is gone |
- * | `info` | | `url` for the emulator, `pin`, `people`, `learners`, ports, `alive`, `phoneEvents`, `cuts`, `drops` |
+ * | `fresh` | `surnames`, `numbers`: `00105=Other,…`, what differs from the file | a new, empty hub under that name, set up; answers as `info`. An older one of that name is gone |
+ * | `info` | | `url` for the emulator, `pin`, `learners`, ports, `alive`, `now` (this PC's clock), `phoneEvents`, `refused`, `failed`, `cuts`, `drops`, `fromPhones` (bytes) |
  * | `invite` | `person` (name), `carryOver` | `url`, `pin`, `code`, from the QR code on the page |
  * | `start`, `stop`, `kill` | | as `info` |
+ * | `killAt` | `events` | waits until the hub holds that many phone events and kills it at once; as `info` |
  * | `setUpBackup`; `backUpNow` | | ; `file` |
  * | `restore` | `file` (else the last one) | as `info`. What the hub had is lost and phones are held |
  * | `phones` | | `phones`: person, name, paired, lastSeen, state, device |
  * | `revoke`, `confirm` | `device`, or `person` with one phone in use | `device` |
- * | `proxy` | `mode`: `pass`, `offline`, `cut` (after `bytes` more from the phone), `dropReply` (once more phone events are stored than now) | as `info` |
+ * | `proxy` | `mode`: `pass`, `offline`, `cut` (after `bytes` more from the phone), `dropReply` (once more phone events are stored than now; `then`: `pass` or `offline`) | as `info` |
  * | `events` | | `events`: ID to the JSON text exactly as stored |
+ * | `rows` | | `rows` of phone events: id, device, person, sequence, hubTime, uncertain, json |
+ * | `carried` | | `carried` from a lost hub: id, device, json, accepted, note |
  * | `cards` | `class`, `learner` (name) | `cards`: learner, class, code, read from the printed sheets |
  * | `pack` | `date` | `submitted` classes; the lists `notReady`, `absent`, `fixes`, `unchecked` as on the page |
  * | `tick`, `untick`, `fixed` | `date`, `number` | |
@@ -331,7 +362,10 @@ class HubLab(private val folder: Path, private val workbook: ByteArray) : AutoCl
         if (doing == "fresh") {
             require(name.isNotEmpty() && name.all { it.isLetterOrDigit() || it == '-' }) { "Not a name for a hub: $name" }
             hubs.remove(name)?.close()
-            hubs[name] = LabHub(Files.createDirectories(folder.resolve("$name-${++made}")), workbook)
+            fun pairs(field: String) = command.optional(field)?.split(',').orEmpty()
+                .associate { it.substringBefore('=') to it.substringAfter('=') }
+            val learners = changed(workbook, pairs("surnames"), pairs("numbers"))
+            hubs[name] = LabHub(Files.createDirectories(folder.resolve("$name-${++made}")), learners)
             return info(name)
         }
         val lab = hub(name)
@@ -341,6 +375,7 @@ class HubLab(private val folder: Path, private val workbook: ByteArray) : AutoCl
             "start" -> { lab.start(); info(name) }
             "stop" -> { lab.hub.stop(); info(name) }
             "kill" -> { lab.hub.kill(); info(name) }
+            "killAt" -> { lab.killAt(command.text("events").toInt()); info(name) }
             "invite" -> {
                 val invite = lab.invite(command.text("person"), command["carryOver"]?.jsonPrimitive?.boolean ?: false)
                 mapOf("url" to invite.url, "pin" to invite.pin, "code" to invite.code)
@@ -361,13 +396,34 @@ class HubLab(private val folder: Path, private val workbook: ByteArray) : AutoCl
                     "cut" -> FaultProxy.Mode.CutUpload(requireNotNull(command["bytes"]) { "'bytes' is missing" }.jsonPrimitive.long)
                     "dropReply" -> {
                         val before = lab.phoneEvents()
-                        FaultProxy.Mode.DropReply { lab.phoneEvents() > before }
+                        val then = when (val next = command.optional("then") ?: "pass") {
+                            "pass" -> FaultProxy.Mode.Pass
+                            "offline" -> FaultProxy.Mode.Offline
+                            else -> throw IllegalArgumentException("The proxy cannot go on as '$next'")
+                        }
+                        FaultProxy.Mode.DropReply(then) { lab.phoneEvents() > before }
                     }
                     else -> throw IllegalArgumentException("No proxy mode '$mode'")
                 }
                 info(name)
             }
             "events" -> mapOf("events" to lab.hub.eventJson())
+            "rows" -> mapOf(
+                "rows" to lab.hub.events().values.filter { !it.device.startsWith("hub-") }.let { rows ->
+                    val json = lab.hub.eventJson()
+                    rows.sortedBy { it.sequence }.map {
+                        mapOf(
+                            "id" to it.event.id.value, "device" to it.device, "person" to it.person, "sequence" to it.sequence,
+                            "hubTime" to it.hubTimeMillis, "uncertain" to it.timeUncertain, "json" to json.getValue(it.event.id.value),
+                        )
+                    }
+                },
+            )
+            "carried" -> mapOf(
+                "carried" to lab.hub.carried().map {
+                    mapOf("id" to it.id, "device" to it.device, "json" to it.json, "accepted" to it.accepted, "note" to it.note)
+                },
+            )
             "cards" -> {
                 val learner = command.optional("learner")
                 val cards = lab.cards(command.optional("class")).filter { learner == null || it["learner"] == learner }
@@ -393,8 +449,9 @@ class HubLab(private val folder: Path, private val workbook: ByteArray) : AutoCl
         mapOf(
             "hub" to name, "url" to it.url, "pin" to it.hub.pin.hex, "learners" to it.learners,
             "proxyPort" to it.proxy.port, "hubPort" to it.hub.port, "webPort" to it.hub.webPort,
-            "alive" to it.hub.alive, "phoneEvents" to it.phoneEvents(),
-            "cuts" to it.proxy.cuts.get(), "drops" to it.proxy.drops.get(), "log" to it.hub.log.absolutePathString(),
+            "alive" to it.hub.alive, "now" to System.currentTimeMillis(), "phoneEvents" to it.phoneEvents(),
+            "refused" to it.hub.count("refused_event"), "failed" to it.hub.count("failed_event"),
+            "cuts" to it.proxy.cuts.get(), "drops" to it.proxy.drops.get(), "fromPhones" to it.proxy.fromPhones.get(), "log" to it.hub.log.absolutePathString(),
         )
     }
 

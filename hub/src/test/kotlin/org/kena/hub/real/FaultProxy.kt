@@ -28,9 +28,9 @@ class FaultProxy(@Volatile var targetPort: Int, listenPort: Int = 0) : AutoClose
         /**
          * Once [committed] is true, the next bytes from the hub are not passed on and the connection is closed.
          * [committed] is asked before every chunk, so a reply sent after the commit cannot slip through. It happens
-         * once; then the proxy passes everything again.
+         * once; then the proxy goes on as [then].
          */
-        class DropReply(internal val committed: () -> Boolean) : Mode
+        class DropReply(internal val then: Mode = Pass, internal val committed: () -> Boolean) : Mode
     }
 
     private val server = ServerSocket(listenPort, 100, InetAddress.getByName("127.0.0.1"))
@@ -40,6 +40,9 @@ class FaultProxy(@Volatile var targetPort: Int, listenPort: Int = 0) : AutoClose
     /** How often a connection was cut mid-upload, and how often a reply was dropped. */
     val cuts = AtomicInteger()
     val drops = AtomicInteger()
+
+    /** Bytes read from phones, whether or not they were passed on. Shows that something was, or was not, sent. */
+    val fromPhones = AtomicLong()
 
     @Volatile
     var mode: Mode = Mode.Pass
@@ -80,6 +83,7 @@ class FaultProxy(@Volatile var targetPort: Int, listenPort: Int = 0) : AutoClose
             while (true) {
                 val count = from.getInputStream().read(buffer)
                 if (count < 0) break
+                if (fromPhone) fromPhones.addAndGet(count.toLong())
                 var pass = count
                 var close = false
                 when (val now = mode) {
@@ -95,7 +99,7 @@ class FaultProxy(@Volatile var targetPort: Int, listenPort: Int = 0) : AutoClose
                     }
                     is Mode.DropReply -> if (!fromPhone && now.committed()) {
                         drops.incrementAndGet()
-                        mode = Mode.Pass
+                        mode = now.then
                         break
                     }
                 }
