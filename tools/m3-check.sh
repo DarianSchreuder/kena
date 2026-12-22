@@ -131,7 +131,8 @@ start_emulator() {
             found=1
         else
             say "Starting the emulator"
-            "$sdk/emulator/emulator" -avd kena37 -no-window -no-audio -no-boot-anim -no-metrics \
+            # In a group of its own, or Ctrl-C would stop it before the app is removed again.
+            setsid "$sdk/emulator/emulator" -avd kena37 -no-window -no-audio -no-boot-anim -no-metrics \
                 -gpu swiftshader_indirect -memory 2560 -cores 4 >"$logs/emulator.log" 2>&1 </dev/null &
             emulator_pid=$!
         fi
@@ -151,6 +152,9 @@ install_apks() {
         "$adb" -s "$serial" install -r -t "app/build/outputs/apk/$apk" >>"$logs/install.log" 2>&1 ||
             fail "could not install $apk, see $logs/install.log"
     done
+    # An app that was there before may have it, and CameraTest needs to be refused first.
+    "$adb" -s "$serial" shell pm revoke "$app" android.permission.CAMERA >>"$logs/install.log" 2>&1 </dev/null ||
+        fail "could not take back the camera permission, see $logs/install.log"
 }
 
 # The lab and its hubs take whatever ports are free, so a hub on 8443 or 8080 is not in the way.

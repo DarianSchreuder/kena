@@ -180,7 +180,10 @@ class FullLoopTest {
     private fun waiting() = runBlocking { phone.db.events().waitingCount() }
 
     private fun backHome() {
-        while (!shows("Today's registers")) {
+        while (true) {
+            // The home screen stays empty until its lists are read, and then there is no way back to press either.
+            compose.waitUntil("the home screen or a way back", WAIT) { shows("Today's registers") || shows("‹ Back") }
+            if (shows("Today's registers")) return
             press("‹ Back")
             compose.waitForIdle()
         }
