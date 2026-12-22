@@ -155,7 +155,7 @@ data class CapturedItem(val item: String, val by: PersonId, val atMillis: Long)
 
 enum class LearnerField { SASAMS_NUMBER, SURNAME, FIRST_NAMES, GRADE, REGISTER_CLASS }
 
-/** Which column, counted from 0, holds each field. All five are needed. */
+/** Which column holds each field. All five are needed. Sheets, rows and columns are counted from 0. */
 data class ColumnMapping(val sheet: Int, val headerRow: Int, val columns: Map<LearnerField, Int>)
 
 data class SheetSummary(val sheets: List<Sheet>, val guess: ColumnMapping?) {
