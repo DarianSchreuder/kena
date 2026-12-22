@@ -1,7 +1,5 @@
 # Handover: starting M4
 
-> **Draft. M3 is not finished.** See [handover-m3-progress.md](handover-m3-progress.md). Remove this note when it is.
-
 Read this first, then `build-plan.md` (sections 4 to 10) and `sync-protocol.md`. Background is in `plan.html`.
 
 ## Where things stand
@@ -44,6 +42,12 @@ The guides must cover:
 - Do not read all events for a page. A year is about 600,000. Use `datesMarkedByDifferentPeople` or a date range.
 - School Wi-Fi often has no internet. Do not give the sync work a network condition, and keep `schoolRoute`.
 - `backup.key` in `hub_setting` is the key derived from the passphrase. Someone with the hub PC already has the data it protects.
+
+## Decisions to confirm with the user
+- After a restore, an admin confirms every phone by hand.
+- A lost hub takes two steps: a tick when pairing, then accepting the records on the Lost hub page.
+- When a mark changes after the clerk ticked it off, the pack says what was typed and what is true now. The build plan does not say this; it was derived.
+- Late counts as present in the pack until the school confirms its rule.
 
 ## Known gaps
 - Photos already on the phone are not carried over from a lost hub.

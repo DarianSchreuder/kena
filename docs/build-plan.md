@@ -1,6 +1,6 @@
 # Kena Phase 1 build plan
 
-Status: M0, M1 and M2 done, 22 December 2026. M3 is in progress; continue from [handover-m3-progress.md](handover-m3-progress.md). Product scope and SA-SAMS research are in [plan.html](plan.html).
+Status: M0 to M3 done, 22 December 2026, tested on one PC with an emulator and made-up data. For M4, start from [handover-m4.md](handover-m4.md). Product scope and SA-SAMS research are in [plan.html](plan.html).
 
 ## 1. Goal
 
