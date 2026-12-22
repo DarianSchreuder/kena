@@ -47,6 +47,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import org.kena.app.scan.CardScanner
 import org.kena.app.scan.ScanProblem
@@ -82,11 +84,19 @@ fun OnScan(onCard: suspend (CardId) -> Unit) {
     }
 }
 
-/** A short message about a scan that did not work. */
+/** A short message about a scan that did not work. It goes away by itself, unless the teacher has to act. */
 @Composable
 fun ScanProblems(onSetUpReader: () -> Unit) {
     val scanner = LocalScanner.current
-    val problem by produceState<ScanProblem?>(null, scanner) { scanner.problems.collect { value = it } }
+    val problem by produceState<ScanProblem?>(null, scanner) {
+        scanner.problems.collectLatest {
+            value = it
+            if (it == ScanProblem.Unreadable) {
+                delay(5000)
+                value = null
+            }
+        }
+    }
     when (val found = problem) {
         null -> Unit
         ScanProblem.Unreadable -> Text("That card could not be read.", color = MaterialTheme.colorScheme.error)

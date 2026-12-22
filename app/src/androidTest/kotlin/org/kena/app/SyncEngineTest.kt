@@ -22,6 +22,8 @@ import org.kena.core.AttendanceStatus
 import org.kena.core.ChangesReply
 import org.kena.core.MadeUpSchool
 import org.kena.core.Payload
+import org.kena.core.Refusal
+import org.kena.core.RefusalReason
 import org.kena.core.SessionKey
 
 @RunWith(AndroidJUnit4::class)
@@ -53,12 +55,16 @@ class SyncEngineTest {
     private suspend fun waiting() = db.events().waitingCount()
 
     @Test
-    fun sendsInOrderAndSavesTheDownload() = runBlocking {
+    fun downloadsThenSendsInOrderThenDownloadsAgain() = runBlocking {
         record(3)
         hub.changes = { hub.page(school(5)) }
 
         assertEquals(SyncOutcome.Done, sync())
 
+        assertEquals(
+            listOf("GET /v1/status", "GET /v1/changes", "POST /v1/events", "GET /v1/changes"),
+            hub.requests.map { it.first },
+        )
         assertEquals(listOf(1L, 2L, 3L), hub.stored.values.map { it.sequence })
         assertEquals(0, waiting())
         assertEquals(5L, db.hubLink().get()!!.cursor)
@@ -111,8 +117,7 @@ class SyncEngineTest {
 
         sync()
 
-        // Once before the download and once after it.
-        assertEquals(listOf(2, 2), hub.uploadSizes)
+        assertEquals(listOf(2), hub.uploadSizes)
         assertEquals(2, waiting())
     }
 
@@ -207,7 +212,7 @@ class SyncEngineTest {
         phone.download(cursor = 40)
         record(1)
         hub.changes = { since ->
-            if (since == 40L) hub.page(ChangesReply(0, false, hub.time(), reset = true))
+            if (since == 40L) hub.page(ChangesReply(0, true, hub.time(), reset = true))
             else hub.page(school(90).copy(learners = school(90).learners.take(5)))
         }
 
@@ -274,6 +279,36 @@ class SyncEngineTest {
         assertEquals(SyncOutcome.Done, sync())
 
         assertEquals(listOf(4L), hub.stored.values.map { it.sequence })
+        assertEquals(0, waiting())
+    }
+
+    @Test
+    fun aRestoredHubGetsLostOriginalsBeforeTheirCorrectionInOneSync() = runBlocking {
+        phone.download()
+        val session = SessionKey(MadeUpSchool.registerClasses[0].id, LocalDate.now())
+        val registers = phone.app.registers
+        repeat(3) { registers.mark(session, learners[it].id, AttendanceStatus.PRESENT, null) }
+        sync()
+        // Restored from a backup made after the first event.
+        hub.stored.values.removeAll { it.sequence > 1 }
+        registers.mark(session, learners[2].id, AttendanceStatus.LATE, null)
+        hub.uploadSizes.clear()
+        // As the protocol says: a correction of an event the hub does not have is refused.
+        hub.onUpload = { events ->
+            val refused = mutableListOf<Refusal>()
+            val accepted = events.filterIndexed { index, event ->
+                val known = event.replaces == null || event.replaces!!.value in hub.stored
+                if (known) hub.store(listOf(event)) else refused += Refusal(index, event.id, RefusalReason.INVALID)
+                known
+            }
+            hub.reply(accepted, refused)
+        }
+
+        assertEquals(SyncOutcome.Done, sync())
+
+        assertEquals(listOf(3), hub.uploadSizes)
+        assertEquals(listOf(1L, 2L, 3L, 4L), hub.stored.values.map { it.sequence })
+        assertEquals(emptyList<Any>(), db.events().refused())
         assertEquals(0, waiting())
     }
 

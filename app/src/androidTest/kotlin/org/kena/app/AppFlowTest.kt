@@ -3,9 +3,11 @@ package org.kena.app
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -27,6 +29,7 @@ import org.kena.app.data.timed
 import org.kena.app.ui.Kena
 import org.kena.app.ui.watchSchool
 import org.kena.core.AttendanceStatus
+import org.kena.core.CardId
 import org.kena.core.LfCard
 import org.kena.core.MadeUpSchool
 import org.kena.core.Payload
@@ -93,6 +96,12 @@ class AppFlowTest {
     private fun scrollList(text: String) =
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(text, substring = true))
 
+    /** The screen that reads cards may still be opening, and Compose draws only while the test waits this way. */
+    private fun scan(card: CardId) {
+        compose.waitUntil("a screen that reads cards", 10_000) { scanner.listening }
+        scanner.scan(card)
+    }
+
     private fun openRegister() {
         press("Take a register")
         press(group.name)
@@ -104,7 +113,7 @@ class AppFlowTest {
         buildRegister(session, group.members, events)
     }
 
-    private fun status(n: Int) = register().learners.getValue(learners[n].id).status
+    private fun status(n: Int) = register().learners[learners[n].id]?.status
 
     private suspend fun payloads() = phone.db.events().waiting(100).map { it.timed().event.payload }
 
@@ -112,15 +121,14 @@ class AppFlowTest {
     fun rollCallWithScansOverrideSubmitAndCorrection() {
         openRegister()
 
-        scanner.scan(card(0))
+        scan(card(0))
         see("Present 1 ·")
-        scanner.scan(card(0))
+        scan(card(0))
         see("Already marked present")
         assertEquals(1, runBlocking { phone.db.events().waitingCount() })
 
-        press("Mark scans as late")
-        compose.onNode(androidx.compose.ui.test.isToggleable()).performClick()
-        scanner.scan(card(1))
+        compose.onNode(isToggleable()).performClick()
+        scan(card(1))
         see("Late 1 ·")
 
         // Unmarked learners are not shown as absent.
@@ -141,11 +149,15 @@ class AppFlowTest {
         assertEquals(AttendanceStatus.PRESENT, status(0))
 
         // The learner arrives after all.
-        scanner.scan(card(3))
+        scan(card(3))
         await("corrected") { status(3) == AttendanceStatus.LATE }
 
         activity.recreate()
-        see("Submitted. You can still correct marks.")
+        // The list comes back where it was, further down.
+        compose.waitUntil("the list to show", 10_000) {
+            compose.onAllNodes(hasScrollToNodeAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        scrollList("Submitted. You can still correct marks.")
         assertEquals(AttendanceStatus.LATE, status(3))
     }
 
@@ -153,13 +165,13 @@ class AppFlowTest {
     fun aLearnerFromOutsideTheGroupIsAskedAbout() {
         openRegister()
 
-        scanner.scan(card(25))
+        scan(card(25))
         see("Not in this group")
         assertEquals(0, runBlocking { phone.db.events().waitingCount() })
         press("Do not mark")
         assertEquals(0, runBlocking { phone.db.events().waitingCount() })
 
-        scanner.scan(card(25))
+        scan(card(25))
         press("Mark anyway")
         await("marked") { status(25) == AttendanceStatus.PRESENT }
     }
@@ -168,10 +180,11 @@ class AppFlowTest {
     fun aCardThatFitsTwoLearnersIsChosenByPhoto() {
         openRegister()
 
-        scanner.scan(LfCard.of(1, 24))
+        scan(LfCard.of(1, 24))
         see("Which learner is this?")
         assertEquals(0, runBlocking { phone.db.events().waitingCount() })
-        compose.onAllNodesWithText(name(1)).onFirst().performClick()
+        // The list behind the question shows the name too; the question is drawn last.
+        compose.onAllNodesWithText(name(1)).onLast().performClick()
 
         await("marked") { status(1) == AttendanceStatus.PRESENT }
         assertEquals(null, status(0))
@@ -180,7 +193,7 @@ class AppFlowTest {
     @Test
     fun recreationKeepsTheMarksAndTheOpenQuestion() {
         openRegister()
-        scanner.scan(card(0))
+        scan(card(0))
         see("Present 1 ·")
         scrollList("Submit register")
         press("Submit register")
@@ -218,11 +231,11 @@ class AppFlowTest {
         see("Add by name or class")
         compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput("Chess")
 
-        scanner.scan(card(0))
+        scan(card(0))
         see("${name(0)} added")
-        scanner.scan(card(0))
+        scan(card(0))
         see("already in the group")
-        scanner.scan(card(1))
+        scan(card(1))
         see("In this group: 2")
         press("Save group")
 
@@ -237,7 +250,7 @@ class AppFlowTest {
     fun anIncidentIsLoggedCorrectedAndALevelFiveWaits() {
         press("Log incident")
         see("Incident: who?")
-        scanner.scan(card(0))
+        scan(card(0))
         see("Misconduct, level 5")
         press("D501 · Serious misconduct")
         press("Check and save")
@@ -251,7 +264,7 @@ class AppFlowTest {
         assertEquals(50, incident.points)
 
         press("Find learner")
-        scanner.scan(card(0))
+        scan(card(0))
         see("Level 5: the principal decides")
         // A teacher may not withdraw it.
         see("Only the principal can withdraw")
@@ -264,15 +277,16 @@ class AppFlowTest {
         see("Name or class")
         compose.onNode(hasSetTextAction()).performTextInput(name(0))
         compose.waitUntil(10_000) { compose.onAllNodesWithText(name(1)).fetchSemanticsNodes().isEmpty() }
-        compose.onAllNodesWithText(name(0)).onFirst().performClick()
+        // The search box shows the name too; the learner's row comes after it.
+        compose.onAllNodesWithText(name(0)).onLast().performClick()
         press("Link a card")
         see("Scan the cards to link")
 
-        scanner.scan(card(1))
+        scan(card(1))
         see("Refused: this card belongs to ${name(1)}")
 
         val fresh = LfCard.of(0x0A00005555L, 40)
-        scanner.scan(fresh)
+        scan(fresh)
         see("added.")
         press("Save")
 

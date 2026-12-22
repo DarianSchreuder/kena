@@ -6,6 +6,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -21,8 +22,8 @@ class FakeCardScanner : CardScanner {
 
     val listening get() = cards.subscriptionCount.value > 0
 
-    /** Waits for a screen that reads cards. */
-    fun scan(card: CardId) = runBlocking {
+    /** Waits for a screen that reads cards. A real scan arrives on the main thread too. */
+    fun scan(card: CardId) = runBlocking(Dispatchers.Main) {
         withTimeout(10_000) {
             while (!listening) delay(20)
             cards.emit(card)

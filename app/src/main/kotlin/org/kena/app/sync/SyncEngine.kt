@@ -73,14 +73,20 @@ class SyncEngine(
         return try {
             val hub = finder.find(link.url, CertificatePin.parse(link.pin))
             db.hubLink().reached(hub.url, hub.offsetMillis)
-            upload(hub.client, link.token)
-            val downloaded = download(hub.client, link.token, link.deviceId)
-            // Sends what the hub lost, and what was recorded while downloading.
-            val tooBig = upload(hub.client, link.token)
+            // Downloading comes first: it shows what a restored hub has lost, which then goes up again in order.
+            var complete = download(hub.client, link.token, link.deviceId)
+            var tooBig = 0
+            // The second round sends what was recorded during the first one.
+            for (round in 1..2) {
+                val upload = upload(hub.client, link.token)
+                tooBig = upload.tooBig
+                if (!upload.stored) break
+                complete = download(hub.client, link.token, link.deviceId)
+            }
             photos(hub.client, link.token)
             db.settings().put(Setting(SyncSettings.LAST_CONTACT, now().toString()))
             when {
-                !downloaded -> SyncOutcome.Failed("The hub keeps asking to start again. Ask the clerk to check it.")
+                !complete -> SyncOutcome.Failed("The hub keeps asking to start again. Ask the clerk to check it.")
                 tooBig > 0 -> SyncOutcome.Failed("$tooBig record(s) are too big for the hub. They stay on this phone.")
                 else -> SyncOutcome.Done
             }
@@ -113,17 +119,21 @@ class SyncEngine(
         }
     }
 
+    /** [tooBig] events were passed over; [stored] says whether the hub confirmed any. */
+    private class Upload(val tooBig: Int, val stored: Boolean)
+
     /**
      * Sends waiting events in order while the hub keeps confirming them. An event too big on its own is left
-     * waiting and passed over, so it cannot hold up the rest. Returns how many were passed over.
+     * waiting and passed over, so it cannot hold up the rest.
      */
-    private suspend fun upload(hub: HubClient, token: String): Int {
+    private suspend fun upload(hub: HubClient, token: String): Upload {
         val events = db.events()
         val tooBig = mutableSetOf<String>()
         var size = MAX_EVENTS_PER_UPLOAD
+        var stored = false
         while (true) {
             val batch = fitting(events.waitingExcept(tooBig, size))
-            if (batch.isEmpty()) return tooBig.size
+            if (batch.isEmpty()) break
             val request = UploadRequest(now(), batch.map { it.second })
             val sent = batch.map { it.first.id }
             val reply = try {
@@ -134,10 +144,12 @@ class SyncEngine(
                 continue
             }
             events.applyReply(sent, reply)
+            val confirmed = reply.stored.any { it.value in sent }
+            stored = stored || confirmed
             // A reply that settles none of what was sent would only get the same answer again.
-            val settled = reply.stored.any { it.value in sent } || reply.refused.any { it.index in sent.indices }
-            if (!settled) return tooBig.size
+            if (!confirmed && reply.refused.none { it.index in sent.indices }) break
         }
+        return Upload(tooBig.size, stored)
     }
 
     /** As many rows as fit in one request. Always at least one, so that the hub decides about a big one. */
