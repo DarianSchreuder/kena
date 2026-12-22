@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Runs the app's tests on an emulator against a real hub. See usage() below.
+set -euo pipefail
+
+usage() {
+    cat <<'TEXT'
+Usage: mise exec -- tools/m3-check.sh [loop|all]
+
+  loop   the full loop: import, print, pair, register offline, sync, pack, tick off (default)
+  all    every instrumented test of the app, including those that need a running hub
+
+Starts what is missing (emulator kena37, hub lab), and stops only what it started. Returns 0 only if tests ran
+and none failed. Logs go to build/m3-check/<time>, or to the folder in M3_LOGS.
+TEXT
+}
+
+what=${1:-loop}
+case $what in
+    loop | all) ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+# Nothing started here may keep a caller's lock file open.
+for fd in /proc/$$/fd/*; do
+    fd=${fd##*/}
+    if ((fd > 2 && fd < 255)); then exec {fd}>&-; fi
+done
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
+adb=$sdk/platform-tools/adb
+logs=${M3_LOGS:-$root/build/m3-check/$(date +%Y%m%d-%H%M%S)}
+mkdir -p "$logs"
+app=org.kena.app
+
+say() { printf '%s  %s\n' "$(date +%H:%M:%S)" "$*"; }
+fail() { say "FAILED: $*"; exit 1; }
+
+serial=
+emulator_pid=
+lab_gradle_pid=
+lab_pid=
+control=
+installed=()
+
+alive() { [[ -n $1 ]] && kill -0 "$1" 2>/dev/null; }
+
+# Waits until process $1 is gone, at most $2 seconds.
+gone() {
+    local end=$((SECONDS + $2))
+    while alive "$1"; do
+        ((SECONDS < end)) || return 1
+        sleep 0.5
+    done
+}
+
+# Sends one command to the lab and prints its answer.
+ask_lab() {
+    local answer
+    exec {lab_fd}<>"/dev/tcp/127.0.0.1/$control"
+    printf '%s\n' "$1" >&"$lab_fd"
+    IFS= read -r -t 120 answer <&"$lab_fd"
+    exec {lab_fd}>&-
+    printf '%s\n' "$answer"
+}
+
+# The text or number called $2 in the flat JSON $1.
+value() { sed -nE "s/.*\"$2\":\"?([^\",}]*).*/\1/p" <<<"$1"; }
+
+clean_up() {
+    local result=$?
+    trap - EXIT
+    trap '' INT TERM
+    set +e
+    if alive "$lab_gradle_pid"; then
+        [[ -n $control ]] && (ask_lab '{"do":"quit"}') >/dev/null 2>&1
+        if [[ -z $control ]] || ! gone "$lab_gradle_pid" 30; then
+            # The hubs stop with the lab. The PID may be reused, so look first.
+            if alive "$lab_pid" && grep -qa HubLabKt "/proc/$lab_pid/cmdline"; then kill "$lab_pid"; fi
+            kill "$lab_gradle_pid" 2>/dev/null
+            gone "$lab_gradle_pid" 30 || say "The hub lab (process $lab_gradle_pid) did not stop"
+        fi
+    fi
+    if [[ -n $serial ]]; then
+        for package in "${installed[@]}"; do "$adb" -s "$serial" uninstall "$package" >/dev/null 2>&1; done
+    fi
+    if alive "$emulator_pid"; then
+        [[ -n $serial ]] && "$adb" -s "$serial" emu kill >/dev/null 2>&1
+        [[ -n $serial ]] && gone "$emulator_pid" 60 || kill "$emulator_pid" 2>/dev/null
+        gone "$emulator_pid" 30 || say "The emulator (process $emulator_pid) did not stop"
+    fi
+    say "Logs: $logs"
+    exit "$result"
+}
+trap clean_up EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+running_emulator() { "$adb" devices | awk '$1 ~ /^emulator-/ && $2 == "device" && !n++ { print $1 }'; }
+
+start_emulator() {
+    "$adb" start-server >"$logs/adb.log" 2>&1
+    # One that is still starting is listed as offline.
+    if [[ $("$adb" devices) == *emulator-* ]]; then
+        say "Using the emulator that is running"
+    else
+        say "Starting the emulator"
+        "$sdk/emulator/emulator" -avd kena37 -no-window -no-audio -no-boot-anim -no-metrics \
+            -gpu swiftshader_indirect -memory 2560 -cores 4 >"$logs/emulator.log" 2>&1 </dev/null &
+        emulator_pid=$!
+    fi
+    local end=$((SECONDS + 300))
+    until serial=$(running_emulator) && [[ -n $serial ]] &&
+        [[ $("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null </dev/null | tr -d '\r') == 1 ]] &&
+        "$adb" -s "$serial" shell pm path android >/dev/null 2>&1 </dev/null; do
+        if [[ -n $emulator_pid ]] && ! alive "$emulator_pid"; then fail "the emulator stopped, see $logs/emulator.log"; fi
+        ((SECONDS < end)) || fail "the emulator did not start in 5 minutes"
+        sleep 2
+    done
+    say "Emulator $serial is ready"
+}
+
+install_apks() {
+    local package apk
+    for package in "$app" "$app.test"; do
+        # Left there afterwards only if it was there before.
+        "$adb" -s "$serial" shell pm path "$package" >/dev/null 2>&1 </dev/null || installed+=("$package")
+    done
+    for apk in debug/app-debug.apk androidTest/debug/app-debug-androidTest.apk; do
+        "$adb" -s "$serial" install -r -t "app/build/outputs/apk/$apk" >>"$logs/install.log" 2>&1 ||
+            fail "could not install $apk, see $logs/install.log"
+    done
+}
+
+# The lab and its hubs take whatever ports are free, so a hub on 8443 or 8080 is not in the way.
+start_lab() {
+    local ready end=$((SECONDS + 240))
+    say "Starting the hub lab"
+    ./gradlew :hub:lab -PlabFolder="$logs/lab" --quiet --console=plain >"$logs/lab.log" 2>&1 </dev/null &
+    lab_gradle_pid=$!
+    until ready=$(grep -m1 '^HUB LAB READY ' "$logs/lab.log"); do
+        alive "$lab_gradle_pid" || fail "the hub lab stopped, see $logs/lab.log"
+        ((SECONDS < end)) || fail "the hub lab did not start in 4 minutes, see $logs/lab.log"
+        sleep 1
+    done
+    control=$(value "$ready" control)
+    lab_pid=$(value "$ready" pid)
+    hub_url=$(value "$ready" url)
+    hub_pin=$(value "$ready" pin)
+    [[ -n $control && -n $lab_pid && -n $hub_url && -n $hub_pin ]] || fail "the hub lab said: $ready"
+    say "The hub lab listens on port $control"
+}
+
+total=0
+bad=0
+
+# run_tests <name> <argument> <value>…  `am instrument` returns 0 even when tests fail, so its text decides.
+run_tests() {
+    local name=$1 log="$logs/$1.log" arguments=() ok ran failed skipped
+    shift
+    while (($#)); do
+        arguments+=(-e "$1" "$(printf %q "$2")")
+        shift 2
+    done
+    say "Running $name"
+    timeout 2400 "$adb" -s "$serial" shell am instrument -w -r "${arguments[@]}" \
+        "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 </dev/null || true
+    tr -d '\r' <"$log" >"$log.tmp" && mv "$log.tmp" "$log"
+    ok=$(sed -nE 's/^OK \(([0-9]+) tests?\)$/\1/p' "$log" | tail -1)
+    ran=$(grep -c '^INSTRUMENTATION_STATUS_CODE: 1$' "$log" || true)
+    failed=$(grep -cE '^INSTRUMENTATION_STATUS_CODE: -[12]$' "$log" || true)
+    skipped=$(grep -cE '^INSTRUMENTATION_STATUS_CODE: -[34]$' "$log" || true)
+    total=$((total + ran))
+    say "$name: $ran run, $failed failed, $skipped skipped"
+    if [[ -z $ok || $ok == 0 || $ran == 0 || $failed != 0 ]] || ! grep -q '^INSTRUMENTATION_CODE: -1$' "$log"; then
+        bad=1
+        say "$name did not pass, see $log"
+        "$adb" -s "$serial" logcat -d -t 8000 >"$logs/$name-logcat.log" 2>&1 </dev/null || true
+        # The class and name of each failed test, and the first line of what went wrong.
+        awk '/^INSTRUMENTATION_STATUS: class=/ { c = $0; sub(/.*class=/, "", c) }
+             /^INSTRUMENTATION_STATUS: test=/ { t = $0; sub(/.*test=/, "", t) }
+             /^INSTRUMENTATION_STATUS: stack=/ { s = $0; sub(/.*stack=/, "", s) }
+             /^INSTRUMENTATION_STATUS_CODE: -[12]$/ { print "    " c "." t ": " s }' "$log"
+        grep -E '^INSTRUMENTATION_(FAILED|ABORTED)|shortMsg=' "$log" | sed 's/^/    /' || true
+    fi
+}
+
+say "Building"
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :hub:testClasses --console=plain >"$logs/build.log" 2>&1 </dev/null ||
+    fail "the build, see $logs/build.log"
+start_emulator
+install_apks
+start_lab
+
+if [[ $what == loop ]]; then
+    run_tests full-loop class "$app.FullLoopTest" labPort "$control"
+else
+    # First, because a pairing code lasts 10 minutes and works once.
+    invite=$(ask_lab '{"do":"invite","person":"Teacher Amber"}')
+    code=$(value "$invite" code)
+    [[ -n $code ]] || fail "no pairing code: $invite"
+    real="$app.HubConnectionTest,$app.RealHubTest"
+    run_tests real-hub class "$real" hubUrl "$hub_url" hubPin "$hub_pin" hubCode "$code"
+    run_tests other-tests notClass "$real" labPort "$control"
+fi
+
+((total > 0)) || fail "no test ran"
+((bad == 0)) || fail "$total tests run, not all passed"
+say "PASSED: $total tests"

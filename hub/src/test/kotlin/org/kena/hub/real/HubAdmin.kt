@@ -2,6 +2,8 @@ package org.kena.hub.real
 
 import java.nio.file.Path
 import kotlin.io.path.listDirectoryEntries
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import org.kena.core.DeviceId
 import org.kena.core.IncidentCode
 import org.kena.core.KenaJson
@@ -45,9 +47,8 @@ class HubAdmin(private val hub: HubProcess) {
     /** Adds the people under People and logins and returns them with the IDs the hub gave them. */
     fun addPeople(people: List<Person>): List<Person> {
         people.forEach { ok("/people/save", "id" to "", "name" to it.name, "role" to it.role.name, "active" to "yes") }
-        val ids = browser.get("/phones").page.select("select[name=person] option")
-            .associate { it.text().substringBeforeLast(" (") to it.attr("value") }
-        return people.map { it.copy(id = PersonId(ids.getValue(it.name))) }
+        val ids = people()
+        return people.map { it.copy(id = ids.getValue(it.name)) }
     }
 
     fun addCodes(codes: List<IncidentCode>) = codes.forEach {
@@ -68,6 +69,17 @@ class HubAdmin(private val hub: HubProcess) {
         ok("/import/apply", "upload" to held)
     }
 
+    /** Imports an Excel file with the columns the page itself suggests. Returns how many learners are new. */
+    fun importFile(file: ByteArray): Int {
+        browser.get("/import")
+        val location = checkNotNull(browser.upload("/import/upload", "file", file).location) { "The file was not accepted" }
+        val columns = browser.get(location).page.selectFirst("form[action=/import/preview]")!!
+        val preview = press(columns).page
+        val counts = preview.select("p").text()
+        press(preview.selectFirst("form[action=/import/apply]")!!)
+        return checkNotNull(Regex("""(\d+) new""").find(counts)) { "Unexpected preview: $counts" }.groupValues[1].toInt()
+    }
+
     /** Makes a card for every learner who has none, class by class. */
     fun issueCards() {
         val classes = browser.get("/cards").page.select("form[action=/cards/issue] input[name=group]")
@@ -75,9 +87,10 @@ class HubAdmin(private val hub: HubProcess) {
     }
 
     /** Shows a pairing code and reads it off the QR code on the page. */
-    fun invite(person: PersonId): PairingInvite {
+    fun invite(person: PersonId, carryOver: Boolean = false): PairingInvite {
         browser.refresh()
-        val page = ok("/phones/invite", "person" to person.value).page
+        val carry = if (carryOver) arrayOf("carry" to "yes") else emptyArray()
+        val page = ok("/phones/invite", "person" to person.value, *carry).page
         return KenaJson.decodeFromString(decode(checkNotNull(page.selectFirst("svg.qr"))))
     }
 
@@ -105,5 +118,34 @@ class HubAdmin(private val hub: HubProcess) {
         return (folder.listDirectoryEntries().toSet() - before).single()
     }
 
-    fun page(path: String): String = browser.get(path).done(path).page.text()
+    fun page(path: String): String = open(path).text()
+
+    fun open(path: String): Document = browser.get(path).done(path).page
+
+    fun download(path: String): ByteArray = browser.get(path).done(path).bytes
+
+    /** Fills in and sends any form of the pages. Returns the page it leads to. */
+    fun send(path: String, fields: Map<String, String>): Document {
+        browser.refresh()
+        val answer = ok(path, *fields.toList().toTypedArray())
+        return answer.location?.let(::open) ?: answer.page
+    }
+
+    /** Presses the button of a form on the page, with what the form holds. */
+    fun press(form: Element): Answer {
+        val fields = form.select("input[name]").filter { it.attr("type") != "checkbox" }.map { it.attr("name") to it.attr("value") } +
+            form.select("select").map { it.attr("name") to it.select("option[selected]").attr("value") }
+        val path = form.attr("action")
+        return browser.post(path, *fields.filter { it.first != "csrf" }.toTypedArray(), csrf = fields.toMap()["csrf"]).done(path)
+    }
+
+    /** Everyone who may be given a phone, by name. */
+    fun people(): Map<String, PersonId> = open("/phones").select("select[name=person] option")
+        .associate { it.text().substringBeforeLast(" (") to PersonId(it.attr("value")) }
+
+    /** The address phones are told when they pair. */
+    fun setAddress(url: String) {
+        browser.refresh()
+        ok("/phones/address", "url" to url)
+    }
 }

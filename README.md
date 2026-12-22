@@ -22,8 +22,10 @@ Needs [mise](https://mise.jdx.dev) for Java and Gradle, and the Android SDK in `
 mise install
 mise exec -- ./gradlew build                  # build, unit tests and lint
 mise exec -- ./gradlew :hub:run               # start the hub; its pages are at http://localhost:8080
-mise exec -- ./gradlew :app:connectedDebugAndroidTest \
-    -PhubUrl=https://10.0.2.2:8443 -PhubPin=<fingerprint> -PhubCode=<pairing code>   # needs an emulator and a running hub
+mise exec -- tools/m3-check.sh                # the full loop on the emulator against a real hub
+mise exec -- tools/m3-check.sh all            # every test of the app on the emulator
 ```
+
+`tools/m3-check.sh` needs an emulator image named `kena37`. It builds the app, starts the emulator if none is running, and starts real hubs with made-up data on free ports. It then runs the tests, prints how many ran, and stops what it started. The full loop goes from the Excel import and printed cards, through pairing and registers taken offline, to a capture pack that is ticked off and then corrected. The pack is compared with [a result worked out by hand](testdata/full-loop-expected.md). Logs are in `build/m3-check/`.
 
 Use made-up data only. Never commit real learner data.

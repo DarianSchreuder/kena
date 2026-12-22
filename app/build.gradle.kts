@@ -19,8 +19,8 @@ android {
         versionCode = 1
         versionName = "0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // For HubConnectionTest: ./gradlew :app:connectedDebugAndroidTest -PhubUrl=... -PhubPin=... -PhubCode=...
-        listOf("hubUrl", "hubPin", "hubCode").forEach { name ->
+        // For the tests that need a real hub. tools/m3-check.sh starts one and fills these in.
+        listOf("hubUrl", "hubPin", "hubCode", "labPort").forEach { name ->
             providers.gradleProperty(name).orNull?.let { testInstrumentationRunnerArguments[name] = it }
         }
     }
@@ -29,6 +29,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    // The hand-worked capture pack that FullLoopTest compares with.
+    sourceSets { getByName("androidTest").assets.directories.add(rootProject.file("testdata").path) }
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }

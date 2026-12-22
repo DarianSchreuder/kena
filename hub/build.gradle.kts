@@ -33,5 +33,22 @@ tasks.test {
     // Some tests start the real hub as its own process, with only what the hub itself runs with.
     val hubClasspath = sourceSets.main.get().runtimeClasspath
     inputs.files(hubClasspath)
+    val testdata = rootProject.file("testdata")
+    inputs.dir(testdata)
+    systemProperty("kena.testdata", testdata.path)
+    doFirst { systemProperty("kena.hub.classpath", hubClasspath.asPath) }
+}
+
+// Real hubs behind a fault proxy, driven over a socket by the tests on the emulator. See HubLab.kt.
+tasks.register<JavaExec>("lab") {
+    group = "verification"
+    description = "Runs the hub lab for the app's full loop test until it is told to quit"
+    val hubClasspath = sourceSets.main.get().runtimeClasspath
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("org.kena.hub.real.HubLabKt")
+    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
+    systemProperty("kena.testdata", rootProject.file("testdata").path)
+    // -PlabFolder=<folder> keeps the hubs' data and logs there.
+    providers.gradleProperty("labFolder").orNull?.let { args(it) }
     doFirst { systemProperty("kena.hub.classpath", hubClasspath.asPath) }
 }
