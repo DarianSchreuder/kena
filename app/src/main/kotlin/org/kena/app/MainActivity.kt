@@ -1,5 +1,6 @@
 package org.kena.app
 
+import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -60,6 +61,8 @@ class MainActivity : ComponentActivity() {
         override suspend fun save(reader: String, format: LfFormat) = stored().save(reader, format)
     }
 
+    // Public in Android itself; only the androidx override is marked as restricted.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         scanner.onKeyEvent(event) || super.dispatchKeyEvent(event)
 
