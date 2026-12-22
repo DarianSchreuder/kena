@@ -28,4 +28,10 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.launcher)
 }
-tasks.test { useJUnitPlatform() }
+tasks.test {
+    useJUnitPlatform()
+    // Some tests start the real hub as its own process, with only what the hub itself runs with.
+    val hubClasspath = sourceSets.main.get().runtimeClasspath
+    inputs.files(hubClasspath)
+    doFirst { systemProperty("kena.hub.classpath", hubClasspath.asPath) }
+}
