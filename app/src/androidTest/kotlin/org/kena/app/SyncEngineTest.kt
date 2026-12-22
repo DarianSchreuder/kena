@@ -1,7 +1,10 @@
 package org.kena.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.time.LocalDate
+import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -15,12 +18,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.kena.app.data.HubLinkRow
 import org.kena.app.data.PhotoRow
+import org.kena.app.sync.PairOutcome
 import org.kena.app.sync.SyncOutcome
 import org.kena.app.sync.SyncSettings
 import org.kena.app.ui.watchSchool
 import org.kena.core.AttendanceStatus
 import org.kena.core.ChangesReply
 import org.kena.core.MadeUpSchool
+import org.kena.core.PairingInvite
 import org.kena.core.Payload
 import org.kena.core.Refusal
 import org.kena.core.RefusalReason
@@ -53,6 +58,35 @@ class SyncEngineTest {
     private suspend fun sync() = phone.app.engine.sync()
 
     private suspend fun waiting() = db.events().waitingCount()
+
+    /** Another certificate is another computer. A hub that stops while the phone connects is only out of reach. */
+    @Test
+    fun onlyAnotherCertificateIsCalledAnotherComputer() = runBlocking {
+        record(1)
+        FakeHub().use { other ->
+            db.hubLink().save(db.hubLink().get()!!.copy(url = other.url))
+
+            val outcome = sync()
+
+            assertTrue("$outcome", outcome is SyncOutcome.Failed && "is not your school's hub" in outcome.message)
+            assertEquals(emptyList<Any>(), other.requests)
+        }
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { dying ->
+            thread(isDaemon = true) {
+                // Takes the first bytes of the handshake, then hangs up.
+                runCatching { while (true) dying.accept().use { it.getInputStream().read(ByteArray(8192)) } }
+            }
+            val url = "https://127.0.0.1:${dying.localPort}"
+            db.hubLink().save(db.hubLink().get()!!.copy(url = url))
+
+            val outcome = sync()
+            val pairing = phone.app.pairing.pair(PairingInvite(url, hub.pin, "123456"), sameHubOnly = false)
+
+            assertTrue("$outcome", outcome is SyncOutcome.Failed && "Could not reach the hub" in outcome.message)
+            assertTrue("$pairing", pairing is PairOutcome.Failed && "Could not reach the hub" in pairing.message)
+        }
+        assertEquals(1, waiting())
+    }
 
     @Test
     fun downloadsThenSendsInOrderThenDownloadsAgain() = runBlocking {

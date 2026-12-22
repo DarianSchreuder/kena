@@ -3,10 +3,12 @@ package org.kena.app.sync
 import java.io.IOException
 import java.net.InetAddress
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
@@ -32,6 +34,13 @@ import org.kena.core.UploadRequest
 
 /** The hub answered, but not with success. */
 class HubError(val code: Int) : IOException("Hub answered $code")
+
+/**
+ * Whether another computer answered: it showed a certificate, and not the hub's. A hub that stops while the
+ * connection is being made also gives an `SSLException`, but that one says nothing about who it was.
+ */
+fun IOException.isFromAnotherComputer(): Boolean =
+    generateSequence<Throwable>(this) { it.cause }.any { it is CertificateException || it is SSLPeerUnverifiedException }
 
 /** The network the hub is on. Sockets and name lookups both have to use it. */
 data class Route(val sockets: SocketFactory, val dns: Dns) {

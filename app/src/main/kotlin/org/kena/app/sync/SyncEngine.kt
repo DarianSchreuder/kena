@@ -2,7 +2,6 @@ package org.kena.app.sync
 
 import androidx.room.withTransaction
 import java.io.IOException
-import javax.net.ssl.SSLException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -132,8 +131,9 @@ class SyncEngine(
         when (e) {
             is HubError -> "The hub could not do this (error ${e.code})."
             is WrongVersion -> "The hub and this app are different versions. One of them needs an update."
-            is SSLException -> "The computer at the hub's address is not your school's hub."
-            is IOException -> "Could not reach the hub. Check that you are on the school Wi-Fi."
+            is IOException ->
+                if (e.isFromAnotherComputer()) "The computer at the hub's address is not your school's hub."
+                else "Could not reach the hub. Check that you are on the school Wi-Fi."
             else -> "The hub sent something this app cannot read. The app may need an update."
         },
     )

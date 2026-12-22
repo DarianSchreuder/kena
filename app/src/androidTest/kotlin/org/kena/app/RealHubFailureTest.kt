@@ -287,8 +287,8 @@ class RealHubFailureTest {
     }
 
     /**
-     * The connection drops once and works again at once, so OkHttp may send the upload a second time by itself. If it
-     * does, the sync simply succeeds; if not, it fails and the next one settles it. Either way the hub has each once.
+     * The connection drops once and works again at once. OkHttp then sends the same upload a second time by itself,
+     * so the sync simply succeeds. The hub must recognise the repeat, and the phone must not notice anything.
      */
     @Test
     fun aReplyIsLostOnceAndTheNetworkIsBackAtOnce() = runBlocking {
@@ -303,17 +303,11 @@ class RealHubFailureTest {
         var outcome: SyncOutcome? = null
         val sent = bytesSent { outcome = phone.sync() }
 
-        val repeated = sent > 2L * size
         Log.i(TAG, "Reply lost once: $outcome. $sent bytes sent for $size bytes of events and $idle for an idle sync")
         assertEquals(1, lab.number("drops"))
         assertEquals(rows.size, phoneEvents())
-        if (outcome == SyncOutcome.Done) {
-            assertTrue("Confirmed without a second upload", repeated)
-        } else {
-            assertTrue("$outcome", outcome is SyncOutcome.Failed)
-            assertEquals(rows.map { it.id }, phone.ids(SyncState.WAITING))
-            phone.syncs()
-        }
+        assertEquals(SyncOutcome.Done, outcome)
+        assertTrue("$sent bytes is not two uploads of $size", sent in 2L * size..<3L * size)
         assertEquals(rows.map { it.id }, phone.confirmed())
         assertSame(phone)
     }
@@ -713,9 +707,9 @@ class RealHubFailureTest {
         assertEquals(
             setOf("00101", "00103", "00105") + unmarked, packed.keys,
         )
-        assertEquals(listOf("8A", "Absent", "Left with parent"), packed["00101"])
-        assertEquals(listOf("8A", "Absent", "Clinic visit"), packed["00103"])
-        assertEquals(listOf("8A", "Excused", "Sports day"), packed["00105"])
+        assertEquals(listOf("8A", "Absent, reason: Left with parent", ""), packed["00101"])
+        assertEquals(listOf("8A", "Absent, reason: Clinic visit", ""), packed["00103"])
+        assertEquals(listOf("8A", "Excused, reason: Sports day", ""), packed["00105"])
 
         // Nothing is said about the one nobody has matched, nor about the learner here who may be the same.
         assertEquals("Not submitted: 1 marks", registers().getValue("8B").text("state"))

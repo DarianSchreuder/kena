@@ -2,7 +2,6 @@ package org.kena.app.sync
 
 import androidx.room.withTransaction
 import java.io.IOException
-import javax.net.ssl.SSLException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.kena.app.data.HubLinkRow
 import org.kena.app.data.KenaDatabase
@@ -90,12 +89,14 @@ class Pairing(
             )
         } catch (e: HubError) {
             PairOutcome.Failed(refused(e.code, link, leaving))
-        } catch (e: SSLException) {
-            PairOutcome.Failed("That computer is not the hub shown in the code. Make a new code on the hub.")
         } catch (e: IOException) {
             PairOutcome.Failed(
-                if (asked) "The hub did not answer in time. Make a new code on the hub and try again."
-                else "Could not reach the hub. Check that you are on the school Wi-Fi.",
+                when {
+                    e.isFromAnotherComputer() ->
+                        "That computer is not the hub shown in the code. Make a new code on the hub."
+                    asked -> "The hub did not answer in time. Make a new code on the hub and try again."
+                    else -> "Could not reach the hub. Check that you are on the school Wi-Fi."
+                },
             )
         } catch (e: IllegalArgumentException) {
             PairOutcome.Failed("That address or code cannot be used. Make a new code on the hub.")
