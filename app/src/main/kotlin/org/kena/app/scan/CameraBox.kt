@@ -45,7 +45,9 @@ import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
 
 /** Shows [content] once Kena may use the camera, and explains why it asks until then. */
 @Composable
@@ -130,34 +132,37 @@ internal fun CameraBox(
     val report by rememberUpdatedState(onProblem)
 
     LaunchedEffect(useCase, front, owner) {
-        var provider: ProcessCameraProvider? = null
-        failure = null
-        try {
-            val cameras = ProcessCameraProvider.awaitInstance(context)
-            val hasBack = cameras.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
-            val hasFront = cameras.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
-            if (!hasBack && !hasFront) {
-                failure = "This device has no camera"
-                return@LaunchedEffect
+        // CameraX must be bound and unbound on the main thread, also when this effect is cancelled.
+        withContext(Dispatchers.Main.immediate) {
+            var provider: ProcessCameraProvider? = null
+            failure = null
+            try {
+                val cameras = ProcessCameraProvider.awaitInstance(context)
+                val hasBack = cameras.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                val hasFront = cameras.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                if (!hasBack && !hasFront) {
+                    failure = "This device has no camera"
+                    return@withContext
+                }
+                canSwitch = hasBack && hasFront
+                val selector = if (hasFront && (front || !hasBack)) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                }
+                preview.surfaceProvider = Preview.SurfaceProvider { request = it }
+                provider = cameras
+                camera = cameras.bindToLifecycle(owner, selector, preview, useCase)
+                awaitCancellation()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = "The camera could not start"
+            } finally {
+                provider?.unbind(preview, useCase)
+                camera = null
+                request = null
             }
-            canSwitch = hasBack && hasFront
-            val selector = if (hasFront && (front || !hasBack)) {
-                CameraSelector.DEFAULT_FRONT_CAMERA
-            } else {
-                CameraSelector.DEFAULT_BACK_CAMERA
-            }
-            preview.surfaceProvider = Preview.SurfaceProvider { request = it }
-            provider = cameras
-            camera = cameras.bindToLifecycle(owner, selector, preview, useCase)
-            awaitCancellation()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            failure = "The camera could not start"
-        } finally {
-            provider?.unbind(preview, useCase)
-            camera = null
-            request = null
         }
     }
     // A camera taken by another app or blocked by the phone is only reported through its state.

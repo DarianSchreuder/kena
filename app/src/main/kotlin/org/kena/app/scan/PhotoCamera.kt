@@ -60,13 +60,14 @@ internal fun LearnerPhoto(
     onJpeg: (ByteArray) -> Unit,
 ) {
     var photo by remember { mutableStateOf<ByteArray?>(null) }
+    // Kept out here so that Retake comes back to the same camera.
+    var front by rememberSaveable { mutableStateOf(false) }
     val taken = photo
     if (taken != null) {
         PhotoReview(taken, modifier, onUse = { photo = null; onJpeg(taken) }, onRetake = { photo = null })
         return
     }
     CameraPermission(activity, modifier, onProblem) {
-        var front by rememberSaveable { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
         var failed by remember { mutableStateOf(false) }
         val capture = remember {
