@@ -4,14 +4,18 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.Configuration
 import androidx.work.ListenableWorker
 import androidx.work.NetworkType
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
+import androidx.work.workDataOf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -21,6 +25,8 @@ import org.kena.app.data.PinStore
 import org.kena.app.sync.SyncSchedule
 import org.kena.app.sync.SyncWorker
 import org.kena.app.ui.Kena
+import org.kena.core.MadeUpSchool
+import org.kena.core.Payload
 
 @RunWith(AndroidJUnit4::class)
 class PinAndWorkerTest {
@@ -78,6 +84,70 @@ class PinAndWorkerTest {
             assertEquals(ListenableWorker.Result.success(), worker().doWork())
         }
         assertEquals(ListenableWorker.Result.retry(), worker().doWork())
+    }
+
+    @Test
+    fun aRunGivesUpAfterItsRetriesAndThePeriodicOneNeverRetries() = runBlocking {
+        FakeHub().use { phone.link(it) } // Closed, so it cannot be reached.
+        fun attempt(number: Int, periodic: Boolean = false) =
+            TestListenableWorkerBuilder<SyncWorker>(phone.context).setRunAttemptCount(number)
+                .setInputData(workDataOf(SyncSchedule.PERIODIC to periodic)).build()
+
+        assertEquals(ListenableWorker.Result.retry(), attempt(SyncSchedule.RETRIES - 1).doWork())
+        assertEquals(ListenableWorker.Result.success(), attempt(SyncSchedule.RETRIES).doWork())
+        assertEquals(ListenableWorker.Result.success(), attempt(0, periodic = true).doWork())
+    }
+
+    @Test
+    fun aHeldPhoneTriesAgain() = runBlocking {
+        FakeHub().use { hub ->
+            phone.link(hub)
+            hub.held = true
+            assertEquals(
+                ListenableWorker.Result.retry(),
+                TestListenableWorkerBuilder<SyncWorker>(phone.context).build().doWork(),
+            )
+        }
+    }
+
+    @Test
+    fun somethingNewBringsARunInBackOffForward() = runBlocking {
+        val configuration = Configuration.Builder().setExecutor(SynchronousExecutor()).build()
+        WorkManagerTestInitHelper.initializeTestWorkManager(phone.context, configuration)
+        val manager = WorkManager.getInstance(phone.context)
+        val driver = WorkManagerTestInitHelper.getTestDriver(phone.context)!!
+        fun work() = manager.getWorkInfosForUniqueWork(SyncSchedule.SOON).get()
+        suspend fun await(what: String, check: () -> Boolean) {
+            repeat(200) { if (check()) return else delay(50) }
+            throw AssertionError("$what: ${work()}")
+        }
+
+        FakeHub().use { hub ->
+            phone.link(hub)
+            phone.app.recorder.record(Payload.Incident(MadeUpSchool.learners[0].id, "D101", 1, 1))
+            hub.held = true
+            SyncSchedule.soon(phone.context)
+            val first = work().single().id
+            driver.setInitialDelayMet(first)
+            await("the first run to fail") {
+                work().single().let { it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount == 1 }
+            }
+
+            SyncSchedule.soon(phone.context)
+
+            val next = work().single { !it.state.isFinished }
+            assertNotEquals(first, next.id)
+            assertEquals(0, next.runAttemptCount)
+            assertTrue("${next.initialDelayMillis}", next.initialDelayMillis in 5_000L..30_000L)
+            // Asking again does not push it back.
+            SyncSchedule.soon(phone.context)
+            assertEquals(next.id, work().single { !it.state.isFinished }.id)
+
+            hub.held = false
+            driver.setInitialDelayMet(next.id)
+            await("the next run to finish") { work().all { it.state.isFinished } }
+            assertEquals(1, hub.stored.size)
+        }
     }
 
     @Test

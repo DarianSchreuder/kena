@@ -108,7 +108,8 @@ class Pairing(
             db.withTransaction {
                 // Another hub's records have nothing to do with this one.
                 if (old != null && old.pin != link.pin) {
-                    db.otherHubs().leave(old.pin, link.pin)
+                    // The same phone there: it is the same hub with a new certificate, and wants its events as usual.
+                    if (old.deviceId != link.deviceId) db.otherHubs().leave(old.pin, link.pin)
                     db.clearDownloaded()
                 }
                 db.hubLink().save(link)

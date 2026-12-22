@@ -25,7 +25,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.kena.app.data.Setting
 import org.kena.app.data.timed
+import org.kena.app.sync.SyncSettings
 import org.kena.app.ui.Kena
 import org.kena.app.ui.watchSchool
 import org.kena.core.AttendanceStatus
@@ -293,5 +295,50 @@ class AppFlowTest {
         await("linked") { payloads().isNotEmpty() }
         assertEquals(listOf(fresh), runBlocking { (payloads().single() as Payload.CardLinked).cards })
         await("shown at once") { phone.db.watchSchool().first().cards.any { it.card == fresh } }
+    }
+
+    @Test
+    fun aHeldPhoneSaysWhyItWaits() {
+        runBlocking { phone.db.settings().put(Setting(SyncSettings.HELD, "true")) }
+        see("someone at the hub has to confirm this phone")
+        see("Nothing is lost")
+        see("Take a register")
+
+        runBlocking { phone.db.settings().remove(SyncSettings.HELD) }
+        gone("someone at the hub has to confirm this phone")
+    }
+
+    @Test
+    fun recordsSetAsideAreShownAndCanBeTriedAgain() = FakeHub().use { hub ->
+        runBlocking {
+            phone.link(hub)
+            val event = phone.app.recorder.record(Payload.Incident(learners[0].id, "D101", 1, 1))
+            phone.db.events().noteFailure(event.id.value, 4, System.currentTimeMillis(), setAside = true)
+        }
+        see("The hub has an error with these")
+        see(learners[0].surname)
+
+        press("Try again")
+
+        gone("The hub has an error with these")
+        await("the record to reach the hub") { hub.stored.size == 1 && phone.db.events().waitingCount() == 0 }
+    }
+
+    @Test
+    fun recordsForAnotherHubAreExplained() {
+        val link = runBlocking {
+            phone.app.recorder.record(Payload.Incident(learners[0].id, "D101", 1, 1))
+            phone.db.otherHubs().leave("a".repeat(64), "b".repeat(64))
+            phone.db.hubLink().get()!!.copy(deviceId = "device-2").also { phone.db.hubLink().save(it) }
+        }
+        see("1 record(s) were made for another hub and stay on this phone")
+        see("0 record(s) waiting to be sent")
+
+        runBlocking { phone.db.hubLink().save(link.copy(carryOver = true)) }
+        see("1 record(s) from the lost hub waiting to be handed over")
+    }
+
+    private fun gone(text: String) = compose.waitUntil("$text to go", 10_000) {
+        compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isEmpty()
     }
 }

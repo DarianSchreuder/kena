@@ -78,9 +78,9 @@ data class EventRow(
     val json: String,
     val syncState: SyncState = SyncState.WAITING,
     val refusal: String? = null,
-    /** How often the hub failed on this event alone. */
+    /** In how many syncs the hub failed on this event alone although it stored others. */
     @ColumnInfo(defaultValue = "0") val tries: Int = 0,
-    /** Hub time of the last of those tries. */
+    /** Hub time when it last failed on this event, for whatever reason. */
     val triedMillis: Long? = null,
 )
 

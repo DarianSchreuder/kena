@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -20,9 +21,12 @@ import org.kena.app.data.KenaDatabase
 import org.kena.app.data.applyPage
 import org.kena.app.sync.HubClient
 import org.kena.app.ui.AppContainer
+import org.kena.core.CarriedName
+import org.kena.core.CarriedRequest
 import org.kena.core.CertificatePin
 import org.kena.core.ChangesReply
 import org.kena.core.Event
+import org.kena.core.Failure
 import org.kena.core.HUB_SERVICE_NAME
 import org.kena.core.HubStatus
 import org.kena.core.KenaJson
@@ -33,6 +37,8 @@ import org.kena.core.PairReply
 import org.kena.core.PairRequest
 import org.kena.core.Refusal
 import org.kena.core.RefusalReason
+import org.kena.core.SequenceRange
+import org.kena.core.StoredReply
 import org.kena.core.UploadReply
 import org.kena.core.UploadRequest
 
@@ -67,6 +73,18 @@ class FakeHub : Closeable {
     var clockAheadMillis = 0L
     var fault = Fault.NONE
     var revoked = false
+
+    /** Restored, and nobody has confirmed the phone since. */
+    var held = false
+
+    /** Whether someone allowed the phone to hand over records from a lost hub, and what it handed over. */
+    var mayCarry = false
+    val carried = LinkedHashMap<String, JsonObject>()
+    val carriedNames = mutableSetOf<CarriedName>()
+    val carrySizes = mutableListOf<Int>()
+
+    /** Replaces the normal answer about what is stored. */
+    var onStored: (() -> MockResponse)? = null
     var pairStatus = 200
     var pairPerson = "teacher-01"
     var pairDevice = "device-1"
@@ -103,8 +121,8 @@ class FakeHub : Closeable {
         .body(KenaJson.encodeToString(reply))
         .build()
 
-    fun reply(stored: List<Event>, refused: List<Refusal> = emptyList()) =
-        json(KenaJson.encodeToString(UploadReply(stored.map { it.id }, refused, time())))
+    fun reply(stored: List<Event>, refused: List<Refusal> = emptyList(), failed: List<Failure> = emptyList()) =
+        json(KenaJson.encodeToString(UploadReply(stored.map { it.id }, refused, time(), failed)))
 
     fun refuse(index: Int, event: Event) = Refusal(index, event.id, RefusalReason.NOT_ALLOWED)
 
@@ -123,13 +141,16 @@ class FakeHub : Closeable {
             if (pairStatus != 200) return error(pairStatus)
             return json(
                 KenaJson.encodeToString(
-                    PairReply(org.kena.core.DeviceId(pairDevice), org.kena.core.PersonId(pairPerson), "token-2", time()),
+                    PairReply(org.kena.core.DeviceId(pairDevice), org.kena.core.PersonId(pairPerson), "token-2", time(), mayCarry),
                 ),
             )
         }
         if (revoked) return error(401)
+        if (held) return error(423)
         return when {
             path == "/v1/events" -> upload(request)
+            path == "/v1/stored" -> onStored?.invoke() ?: storedReply()
+            path == "/v1/carried" -> carry(request)
             path == "/v1/changes" -> changes(request.url.queryParameter("since")!!.toLong())
             request.method == "PUT" -> {
                 photos[path.substringAfterLast('/')] = request.body!!.toByteArray()
@@ -139,6 +160,27 @@ class FakeHub : Closeable {
                 ?.let { MockResponse.Builder().code(200).body(Buffer().write(it)).build() }
                 ?: error(404)
         }
+    }
+
+    private fun storedReply(): MockResponse {
+        val numbers = lastSequence?.let { (1..it).toList() } ?: stored.values.map { it.sequence }.sorted()
+        val ranges = mutableListOf<SequenceRange>()
+        numbers.forEach { number ->
+            val last = ranges.lastOrNull()
+            if (last?.last == number - 1) ranges[ranges.lastIndex] = last.copy(last = number)
+            else ranges += SequenceRange(number, number)
+        }
+        return json(KenaJson.encodeToString(StoredReply(ranges, time(), carried.size.takeIf { mayCarry })))
+    }
+
+    private fun carry(request: RecordedRequest): MockResponse {
+        if (!mayCarry) return error(403)
+        val body = KenaJson.decodeFromString<CarriedRequest>(request.body!!.utf8())
+        val events = body.events.map { KenaJson.decodeFromJsonElement<Event>(it) }
+        events.forEachIndexed { i, event -> carried[event.id.value] = body.events[i] }
+        carriedNames += body.names
+        carrySizes += events.size
+        return reply(events)
     }
 
     private fun upload(request: RecordedRequest): MockResponse {

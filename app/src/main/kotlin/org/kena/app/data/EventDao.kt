@@ -105,8 +105,8 @@ abstract class EventDao {
     @Query("SELECT count(*) FROM event WHERE syncState = 'STORED' AND deviceId IN ($ELSEWHERE)")
     abstract suspend fun handedOverCount(): Int
 
-    /** All that was made for other hubs has to be handed over (again). */
-    @Query("UPDATE event SET syncState = 'WAITING' WHERE syncState IN ('STORED', 'SET_ASIDE') AND deviceId IN ($ELSEWHERE)")
+    /** All that was made for other hubs has to be handed over (again). What another hub had a copy of does not count here. */
+    @Query("UPDATE event SET syncState = 'WAITING', refusal = NULL WHERE syncState IN ('STORED', 'SET_ASIDE') AND deviceId IN ($ELSEWHERE)")
     abstract suspend fun recallElsewhere()
 
     @Query("SELECT count(*) FROM event WHERE syncState = 'WAITING' AND deviceId NOT IN ($ELSEWHERE)")

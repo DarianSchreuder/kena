@@ -62,7 +62,7 @@ class SyncEngineTest {
         assertEquals(SyncOutcome.Done, sync())
 
         assertEquals(
-            listOf("GET /v1/status", "GET /v1/changes", "POST /v1/events", "GET /v1/changes"),
+            listOf("GET /v1/status", "GET /v1/stored", "GET /v1/changes", "POST /v1/events", "GET /v1/changes"),
             hub.requests.map { it.first },
         )
         assertEquals(listOf(1L, 2L, 3L), hub.stored.values.map { it.sequence })

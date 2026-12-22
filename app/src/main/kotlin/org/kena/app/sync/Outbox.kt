@@ -21,6 +21,8 @@ internal class Outbox(
     private val events: EventDao,
     private val maxBytes: Int,
     private val hubNow: () -> Long,
+    /** Events that already had a failure counted in this sync, which may send more than once. */
+    private val counted: MutableSet<String>,
     private val load: suspend () -> List<Unsent>,
     private val send: suspend (List<EventRow>) -> UploadReply,
 ) {
@@ -43,11 +45,11 @@ internal class Outbox(
         troubled = 0
         for ((id, tries) in failing) {
             // Once more, now that the others are through. Only a hub that stores other events counts as working.
-            val proven = stored && !settles(id)
+            val proven = stored && mayGo(id) && !settles(id)
             if (!proven && !stillWaiting(id)) continue
-            val counted = if (proven) tries + 1 else maxOf(tries, 1)
-            val setAside = proven && counted > PROVEN_TRIES
-            events.noteFailure(id, counted, hubNow(), setAside)
+            val now = if (proven && counted.add(id)) tries + 1 else tries
+            val setAside = proven && now > PROVEN_TRIES
+            events.noteFailure(id, now, hubNow(), setAside)
             if (!setAside) troubled++
         }
         retrySetAside()
@@ -60,7 +62,7 @@ internal class Outbox(
             val rows = load()
             val held = heldBack(rows, tooBig + failing.keys)
             // Those the hub failed on before go last, together with what depends on them.
-            val doubtful = heldBack(rows, rows.filter { it.tries > 0 }.map { it.id })
+            val doubtful = heldBack(rows, rows.filter { it.triedMillis != null }.map { it.id })
             val ready = rows.filter { it.syncState == SyncState.WAITING && it.id !in held }
                 .sortedBy { it.id in doubtful }.take(size)
             if (ready.isEmpty()) return
@@ -93,7 +95,7 @@ internal class Outbox(
 
     /** The hub seems to be in trouble. The events it failed on go last next time, in case it is them after all. */
     private suspend fun giveUp(cause: HubError): Nothing {
-        failing.forEach { (id, tries) -> events.noteFailure(id, maxOf(tries, 1), hubNow(), setAside = false) }
+        failing.forEach { (id, tries) -> events.noteFailure(id, tries, hubNow(), setAside = false) }
         throw cause
     }
 
@@ -120,10 +122,18 @@ internal class Outbox(
 
     /** Now and then, in case the hub was updated or repaired. In order, so that an original goes before its correction. */
     private suspend fun retrySetAside() {
-        val due = load().filter { it.syncState == SyncState.SET_ASIDE && it.isDue() }.take(MAX_RETRIES)
-        for (row in due) {
+        var left = MAX_RETRIES
+        for (row in load().filter { it.syncState == SyncState.SET_ASIDE && it.isDue() }) {
+            if (!mayGo(row.id)) continue
+            if (left-- == 0) return
             if (!settles(row.id)) events.noteFailure(row.id, row.tries + 1, hubNow(), setAside = true)
         }
+    }
+
+    /** False while something that must go before this event is still here. See [heldBack]. */
+    private suspend fun mayGo(id: String): Boolean {
+        val rows = load().map { if (it.id == id) it.copy(syncState = SyncState.WAITING) else it }
+        return id !in heldBack(rows, rows.map { it.id } - id)
     }
 
     /** Also when the clock was turned back since. */

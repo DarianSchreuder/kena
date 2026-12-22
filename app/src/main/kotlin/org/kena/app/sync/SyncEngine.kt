@@ -85,6 +85,7 @@ class SyncEngine(
             val hub = finder.find(link.url, CertificatePin.parse(link.pin))
             db.hubLink().reached(hub.url, hub.offsetMillis)
             offsetMillis = hub.offsetMillis
+            counted.clear()
             // Nothing is sent before this answer. It shows what a restored hub has lost, which then goes up again
             // in order. Uploading first could hide that, and would send corrections before their lost originals.
             val held = hub.client.stored(link.token)
@@ -100,15 +101,17 @@ class SyncEngine(
                 if (!sent.stored) break
                 downloaded = tryDownload(hub.client, link.token)
             }
-            carryOver(hub.client, link.token, held.carried)
+            val carried = carryOver(hub.client, link.token, held.carried)
+            val tooBig = sent.tooBig + carried.tooBig
+            val troubled = sent.troubled + carried.troubled
             // Shown as the last contact because everything that could be sent has been.
             db.settings().put(Setting(SyncSettings.LAST_CONTACT, now().toString()))
             if (downloaded is SyncOutcome.Done) photos(hub.client, link.token)
             when {
                 downloaded is SyncOutcome.Failed -> downloaded
-                sent.tooBig > 0 -> SyncOutcome.Failed("${sent.tooBig} record(s) are too big for the hub. They stay on this phone.")
-                sent.troubled > 0 -> SyncOutcome.Failed(
-                    "The hub had an error with ${sent.troubled} record(s). They stay on this phone and will be tried again.",
+                tooBig > 0 -> SyncOutcome.Failed("$tooBig record(s) are too big for the hub. They stay on this phone.")
+                troubled > 0 -> SyncOutcome.Failed(
+                    "The hub had an error with $troubled record(s). They stay on this phone and will be tried again.",
                 )
                 else -> SyncOutcome.Done
             }
@@ -155,12 +158,18 @@ class SyncEngine(
     private class Sent(val tooBig: Int = 0, val troubled: Int = 0, val stored: Boolean = false)
 
     private suspend fun upload(hub: HubClient, token: String): Sent {
-        val outbox = Outbox(db.events(), MAX_EVENT_BYTES, ::hubNow, db.events()::unsent) { rows ->
+        val outbox = Outbox(db.events(), MAX_EVENT_BYTES, ::hubNow, counted, db.events()::unsent) { rows ->
             hub.upload(token, UploadRequest(now(), rows.map { it.raw() }))
         }
+        return send(outbox)
+    }
+
+    private suspend fun send(outbox: Outbox): Sent {
         outbox.run()
         return Sent(outbox.tooBigCount, outbox.troubled, outbox.stored)
     }
+
+    private val counted = mutableSetOf<String>()
 
     /** Hub time, so that waits do not depend on the phone's clock. */
     private var offsetMillis = 0L
@@ -170,20 +179,22 @@ class SyncEngine(
      * Hands over what was recorded for a lost hub, if someone at this one allowed it. [held] is how many of those
      * events the hub has, or null if it does not allow it, for example because it was restored since.
      */
-    private suspend fun carryOver(hub: HubClient, token: String, held: Int?) {
+    private suspend fun carryOver(hub: HubClient, token: String, held: Int?): Sent {
         val events = db.events()
-        if (db.hubLink().get()?.carryOver != true) return
+        if (db.hubLink().get()?.carryOver != true) return Sent()
         if (held == null) {
             db.withTransaction {
                 db.hubLink().setCarryOver(false)
                 events.recallElsewhere()
             }
-            return
+            return Sent()
         }
         if (held < events.handedOverCount()) events.recallElsewhere()
-        Outbox(events, MAX_CARRIED_BYTES, ::hubNow, events::unsentElsewhere) { rows ->
-            hub.carry(token, CarriedRequest(now(), rows.map { it.raw() }, names(rows)))
-        }.run()
+        return send(
+            Outbox(events, MAX_CARRIED_BYTES, ::hubNow, counted, events::unsentElsewhere) { rows ->
+                hub.carry(token, CarriedRequest(now(), rows.map { it.raw() }, names(rows)))
+            },
+        )
     }
 
     /** What the lost hub's IDs in [rows] meant. An ID without a name is left for someone at the hub to find out. */
