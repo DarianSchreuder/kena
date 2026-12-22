@@ -4,7 +4,7 @@ build/
 local.properties
 .idea/
 *.iml
-/hub-data/
+hub-data/
 *.jks
 *.p12
 *.keystore
