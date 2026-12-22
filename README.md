@@ -13,3 +13,4 @@
 
 ## Documents
 - [Project plan](docs/plan.html): context, card and reader options, architecture, SA-SAMS research, roadmap, cost estimate and testing. Open it in a browser.
+- [Phase 1 build plan](docs/build-plan.md): technical choices, data rules, sync, milestones and tests for the MVP.
