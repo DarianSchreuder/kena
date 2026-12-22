@@ -59,7 +59,9 @@ The guides must cover:
 
 ## Working on this machine
 - Run tools through mise: `mise exec -- ./gradlew …`. A new worktree needs `mise trust` and a copy of `local.properties`.
-- 15 GB of memory: at most two Gradle builds at once, or one while the emulator is running.
+- 15 GB of memory: at most two Gradle builds at once, and none while the emulator is running. Android 37 makes the emulator take 4 GB whatever `-memory` says, about 6.5 GB in all.
+- Idle Gradle and Kotlin daemons keep up to 5 GB after a full build. `tools/m3-check.sh` closes idle ones before the emulator starts. If you start the emulator by hand, run `./gradlew --stop` first.
+- The script runs under a 10 GB limit (`M3_MEMORY`). Without one, systemd-oomd closes the whole terminal when memory and swap are full.
 - `tools/m3-check.sh` runs the full loop and `tools/m3-check.sh all` runs every emulator test. It starts and stops the emulator and the hubs by itself.
 - `FullLoopTest`, `RealHubFailureTest`, `HubConnectionTest` and `RealHubTest` need a real hub and fail without one, on purpose. Use the script.
 - `mise exec -- ./gradlew :hub:test --tests '*LoadTest'` runs the load test. Timings are in `hub/build/reports/load-test.txt`.

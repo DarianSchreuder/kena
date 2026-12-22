@@ -11,6 +11,9 @@ Usage: mise exec -- tools/m3-check.sh [loop|all]
 
 Starts what is missing (emulator kena37, hub lab), and stops only what it started. Returns 0 only if tests ran
 and none failed. Logs go to build/m3-check/<time>, or to a new folder in M3_LOGS.
+
+Closes idle Gradle daemons before the emulator starts, and runs under a memory limit (M3_MEMORY, 10G if not set), so
+that running out of memory stops the tests and nothing else.
 TEXT
 }
 
@@ -26,6 +29,16 @@ for fd in /proc/$$/fd/*; do
     fd=${fd##*/}
     if ((fd > 2 && fd < 255)); then exec {fd}>&-; fi
 done
+
+# Starts again under a memory limit, apart from the terminal. Otherwise systemd-oomd may close the whole terminal.
+if [[ -z ${M3_LIMITED:-} ]]; then
+    if systemd-run --user --scope --quiet true >/dev/null 2>&1 </dev/null; then
+        export M3_LIMITED=1
+        exec systemd-run --user --scope --quiet --collect -p MemoryMax="${M3_MEMORY:-10G}" -p MemorySwapMax=2G \
+            -p OOMPolicy=continue -- "$BASH" "${BASH_SOURCE[0]}" "$what"
+    fi
+    echo "No systemd user session: running without a memory limit" >&2
+fi
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
@@ -80,11 +93,30 @@ ask_lab() {
 # The text or number called $2 in the flat JSON $1.
 value() { sed -nE "s/.*\"$2\":\"?([^\",}]*).*/\1/p" <<<"$1"; }
 
+# How many programs the memory limit has stopped.
+out_of_memory() {
+    [[ -n ${M3_LIMITED:-} ]] || { echo 0; return; }
+    awk '$1 == "oom_kill" { n = $2 } END { print n + 0 }' "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.events" 2>/dev/null || echo 0
+}
+
+# After a build, Gradle and the Kotlin compiler stay in memory with up to 5 GB, which the emulator needs. Only idle
+# ones are closed, never a build that someone else is running. The compiler goes when its Gradle does.
+close_idle_gradle() {
+    local pids pid
+    pids=$(./gradlew --status 2>/dev/null </dev/null | awk '$2 == "IDLE" { print $1 }') || true
+    for pid in $pids; do
+        if grep -qa GradleDaemon "/proc/$pid/cmdline" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
+    done
+    for pid in $pids; do gone "$pid" 20 || say "Gradle (process $pid) did not stop"; done
+    [[ -z $pids ]] || say "Closed idle Gradle daemons:" $pids
+}
+
 clean_up() {
     local result=$?
     trap - EXIT
     trap '' INT TERM
     set +e
+    [[ $(out_of_memory) == 0 ]] || say "MEMORY RAN OUT: the limit of ${M3_MEMORY:-10G} stopped part of the tests"
     if alive "$child"; then
         kill "$child" 2>/dev/null
         gone "$child" 15 || say "Process $child did not stop"
@@ -161,7 +193,8 @@ install_apks() {
 start_lab() {
     local ready end=$((SECONDS + 240))
     say "Starting the hub lab"
-    ./gradlew :hub:lab -PlabFolder="$logs/lab" --quiet --console=plain >"$logs/lab.log" 2>&1 </dev/null &
+    # Without a daemon, so that nothing stays in memory afterwards.
+    ./gradlew --no-daemon :hub:lab -PlabFolder="$logs/lab" --quiet --console=plain >"$logs/lab.log" 2>&1 </dev/null &
     lab_gradle_pid=$!
     until ready=$(grep -m1 '^HUB LAB READY ' "$logs/lab.log"); do
         alive "$lab_gradle_pid" || fail "the hub lab stopped, see $logs/lab.log"
@@ -215,6 +248,7 @@ run_tests() {
 say "Building"
 run ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :hub:testClasses --console=plain >"$logs/build.log" 2>&1 ||
     fail "the build, see $logs/build.log"
+close_idle_gradle
 start_emulator
 install_apks
 start_lab

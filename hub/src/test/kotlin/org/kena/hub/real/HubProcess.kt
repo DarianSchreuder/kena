@@ -48,6 +48,9 @@ data class CarriedRow(val id: String, val device: String, val json: String, val 
  * JVM, kills the process. The database is only ever read here, never written: an admin's actions go through the
  * web pages (see [HubAdmin]).
  *
+ * Each process has a temporary folder of its own, deleted once it is gone. SQLite unpacks its library there, and a
+ * killed hub cannot tidy up: `/tmp` is often kept in memory, where hundreds of copies add up.
+ *
  * The classpath is the system property `kena.hub.classpath` (set by Gradle), or else this JVM's own.
  */
 class HubProcess(
@@ -59,6 +62,7 @@ class HubProcess(
     var folder: Path = folder
         private set
     private var process: Process? = null
+    private var temporary: Path? = null
 
     /** Known once the hub has started. */
     val pin: CertificatePin get() = checkNotNull(knownPin) { "The hub has not been started" }
@@ -73,7 +77,8 @@ class HubProcess(
         check(!alive) { "The hub is already running" }
         Files.createDirectories(log.toAbsolutePath().parent)
         val logged = if (Files.exists(log)) Files.size(log) else 0
-        val builder = ProcessBuilder(java, "-Xmx512m", "-cp", classpath, "org.kena.hub.MainKt")
+        val ownTemporary = newTemporary()
+        val builder = ProcessBuilder(java, "-Xmx512m", "-Djava.io.tmpdir=$ownTemporary", "-cp", classpath, "org.kena.hub.MainKt")
             .redirectErrorStream(true)
             .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
         builder.environment().putAll(
@@ -84,6 +89,7 @@ class HubProcess(
                 "KENA_HUB_WEB_PORT" to webPort.toString(),
             ),
         )
+        temporary = ownTemporary
         val started = builder.start()
         process = started
         running += started
@@ -136,6 +142,8 @@ class HubProcess(
     private fun forget() {
         process?.let(running::remove)
         process = null
+        temporary?.let(::deleteTemporary)
+        temporary = null
     }
 
     fun restart(): HubProcess {
@@ -149,7 +157,10 @@ class HubProcess(
      */
     fun restore(file: Path, passphrase: String, into: Path) {
         check(!alive) { "Stop the hub before restoring" }
-        val command = ProcessBuilder(java, "-cp", classpath, "org.kena.hub.MainKt", "restore", "$file", "$into")
+        val ownTemporary = newTemporary()
+        val command = ProcessBuilder(
+            java, "-Djava.io.tmpdir=$ownTemporary", "-cp", classpath, "org.kena.hub.MainKt", "restore", "$file", "$into",
+        )
             .redirectErrorStream(true)
             .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
             .start()
@@ -159,8 +170,9 @@ class HubProcess(
             check(command.waitFor(60, TimeUnit.SECONDS)) { "Restore did not finish" }
             check(command.exitValue() == 0) { "Restore failed:\n${logText().takeLast(2000)}" }
         } finally {
-            command.destroyForcibly()
+            command.destroyForcibly().waitFor(30, TimeUnit.SECONDS)
             running.remove(command)
+            deleteTemporary(ownTemporary)
         }
         folder = into
     }
@@ -210,9 +222,21 @@ class HubProcess(
 
     private companion object {
         val running: MutableSet<Process> = ConcurrentHashMap.newKeySet()
+        val temporaries: MutableSet<Path> = ConcurrentHashMap.newKeySet()
+
+        fun newTemporary(): Path = Files.createTempDirectory("kena-hub-").also(temporaries::add)
+
+        fun deleteTemporary(folder: Path) {
+            folder.toFile().deleteRecursively()
+            temporaries.remove(folder)
+        }
 
         init {
-            Runtime.getRuntime().addShutdownHook(Thread { running.forEach { it.destroyForcibly() } })
+            Runtime.getRuntime().addShutdownHook(Thread {
+                running.forEach { it.destroyForcibly() }
+                running.forEach { it.waitFor(5, TimeUnit.SECONDS) }
+                temporaries.forEach { it.toFile().deleteRecursively() }
+            })
         }
     }
 }
