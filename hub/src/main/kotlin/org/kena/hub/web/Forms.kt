@@ -3,7 +3,8 @@ package org.kena.hub.web
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.parseUrlEncodedParameters
+import io.ktor.http.URLDecodeException
+import io.ktor.http.decodeURLQueryComponent
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.header
 import io.ktor.server.request.receiveChannel
@@ -36,12 +37,22 @@ internal suspend fun ApplicationCall.readForm(upload: Boolean): Form {
     }
     val type = request.header(HttpHeaders.ContentType).orEmpty()
     if (!type.startsWith(ContentType.MultiPart.FormData.toString())) {
-        val parameters = bytes.decodeToString().parseUrlEncodedParameters()
-        return Form(parameters.entries().associate { it.key to it.value })
+        return parseUrlEncoded(bytes.decodeToString())
     }
     if (!upload) refuse("Files cannot be sent to this page.")
     val boundary = ContentType.parse(type).parameter("boundary") ?: refuse("That upload could not be read.")
     return parseMultipart(bytes, boundary)
+}
+
+private fun parseUrlEncoded(body: String): Form {
+    fun decode(text: String) = try {
+        text.decodeURLQueryComponent(plusIsSpace = true)
+    } catch (e: URLDecodeException) {
+        refuse("That form could not be read.")
+    }
+    val fields = body.split('&').filter { it.isNotEmpty() }
+        .groupBy({ decode(it.substringBefore('=')) }, { decode(it.substringAfter('=', "")) })
+    return Form(fields)
 }
 
 private val FIELD_NAME = Regex("""[;\s]name="([^"]*)\"""")

@@ -229,8 +229,12 @@ class FakeHubData : HubData {
         lastPassphraseLength = passphrase.length
         backup = BackupStatus(folder, null, null, null)
     }
+    var failBackup = false
+
     override fun backUpNow(): Path {
-        val file = checkNotNull(backup.folder).resolve("kena.backup")
+        check(!failBackup) { "secret detail" }
+        val folder = backup.folder ?: throw HubDataException("Set up backup first.")
+        val file = folder.resolve("kena.backup")
         backup = backup.copy(lastSuccessMillis = now, lastFile = file)
         return file
     }

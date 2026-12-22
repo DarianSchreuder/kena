@@ -54,7 +54,7 @@ internal class Sessions {
     fun create(login: HubLogin?, now: Long): Session {
         sessions.values.removeIf { it.expired(now) }
         val anonymous = sessions.values.filter { it.login == null }
-        anonymous.take(anonymous.size - MAX_ANONYMOUS_SESSIONS + 1).forEach { sessions.remove(it.id) }
+        anonymous.dropLast(MAX_ANONYMOUS_SESSIONS - 1).forEach { sessions.remove(it.id) }
         return Session(login, now).also { sessions[it.id] = it }
     }
 
@@ -74,7 +74,7 @@ internal class Sessions {
     fun hold(session: Session, upload: Upload) {
         session.upload = null
         val holding = sessions.values.filter { it.upload != null }
-        holding.take(holding.size - MAX_UPLOADS_HELD + 1).forEach { it.upload = null }
+        holding.dropLast(MAX_UPLOADS_HELD - 1).forEach { it.upload = null }
         session.upload = upload
     }
 }
