@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "d699ea23e4852b6bf93c7a8924de4345",
+    "identityHash": "025fcde40975ab5b538351a59961d959",
     "entities": [
       {
         "tableName": "setting",
@@ -90,11 +90,23 @@
       },
       {
         "tableName": "event",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `sequence` INTEGER NOT NULL, `phoneTimeMillis` INTEGER NOT NULL, `clockOffsetMillis` INTEGER NOT NULL, `replaces` TEXT, `learnerId` TEXT, `groupId` TEXT, `sessionDate` TEXT, `period` INTEGER, `json` TEXT NOT NULL, `syncState` TEXT NOT NULL, `refusal` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `deviceId` TEXT NOT NULL, `personId` TEXT NOT NULL, `sequence` INTEGER NOT NULL, `phoneTimeMillis` INTEGER NOT NULL, `clockOffsetMillis` INTEGER NOT NULL, `replaces` TEXT, `learnerId` TEXT, `groupId` TEXT, `sessionDate` TEXT, `period` INTEGER, `json` TEXT NOT NULL, `syncState` TEXT NOT NULL, `refusal` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
             "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "personId",
+            "columnName": "personId",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -466,11 +478,40 @@
             "code"
           ]
         }
+      },
+      {
+        "tableName": "photo",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`learnerId` TEXT NOT NULL, `version` TEXT, `jpeg` BLOB NOT NULL, PRIMARY KEY(`learnerId`))",
+        "fields": [
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learnerId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "version",
+            "columnName": "version",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "jpeg",
+            "columnName": "jpeg",
+            "affinity": "BLOB",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "learnerId"
+          ]
+        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd699ea23e4852b6bf93c7a8924de4345')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '025fcde40975ab5b538351a59961d959')"
     ]
   }
 }

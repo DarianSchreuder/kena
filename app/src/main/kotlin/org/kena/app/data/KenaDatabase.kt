@@ -37,7 +37,7 @@ interface HubLinkDao {
 @Database(
     entities = [
         Setting::class, HubLinkRow::class, EventRow::class, LearnerRow::class, GroupRow::class,
-        GroupMemberRow::class, CardRow::class, PersonRow::class, IncidentCodeRow::class,
+        GroupMemberRow::class, CardRow::class, PersonRow::class, IncidentCodeRow::class, PhotoRow::class,
     ],
     version = 1,
 )

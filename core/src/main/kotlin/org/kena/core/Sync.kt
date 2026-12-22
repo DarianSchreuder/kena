@@ -13,12 +13,34 @@ val KenaJson = Json { ignoreUnknownKeys = true }
 
 const val MAX_EVENTS_PER_UPLOAD = 500
 
+/** Bigger request bodies get `413`. */
+const val MAX_BODY_BYTES = 5 * 1024 * 1024
+
+/** On every `/v1/changes` reply: the highest sequence number the hub holds for this phone. */
+const val LAST_SEQUENCE_HEADER = "X-Kena-Last-Sequence"
+
+/** How the hub announces itself on the local network (mDNS). */
+const val HUB_MDNS_TYPE = "_kena-hub._tcp"
+
 /** Contents of the pairing QR code on the hub's screen. */
 @Serializable
 data class PairingInvite(val url: String, val pin: String, val code: String)
 
+/**
+ * [previous] is set when this phone was paired before, so that it can keep its device ID. Without that,
+ * events still waiting on the phone would be refused, because they carry the old ID.
+ */
 @Serializable
-data class PairRequest(val code: String, val deviceName: String, val sentAtMillis: Long)
+data class PairRequest(
+    val code: String,
+    val deviceName: String,
+    val sentAtMillis: Long,
+    val previous: PreviousPairing? = null,
+)
+
+/** [unsent] is how many events on the phone the hub has not confirmed. */
+@Serializable
+data class PreviousPairing(val device: DeviceId, val person: PersonId, val unsent: Int)
 
 /** [token] is shown once. The hub keeps only its hash. A phone belongs to one person. */
 @Serializable

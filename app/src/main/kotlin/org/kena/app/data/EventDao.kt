@@ -43,6 +43,8 @@ abstract class EventDao {
         insert(
             EventRow(
                 id = event.id.value,
+                deviceId = link.deviceId,
+                personId = link.personId,
                 sequence = event.sequence,
                 phoneTimeMillis = event.phoneTimeMillis,
                 clockOffsetMillis = event.clockOffsetMillis,

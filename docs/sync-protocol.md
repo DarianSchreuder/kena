@@ -28,6 +28,15 @@ The message types are in `core/src/main/kotlin/org/kena/core/Sync.kt` and `Event
 3. The phone sends the code and gets its device ID and a random 256-bit token. The hub stores only the token's hash.
 4. The phone measures its clock offset, then downloads changes from cursor 0.
 
+`POST /v1/pair` answers `403` for a wrong, used or expired code, `429` while attempts are blocked, and `409` when the phone must first send its events (below).
+
+### Pairing a phone again
+Events carry the device ID and person they were made with, so a phone that is paired again must keep its ID while events are waiting. It sends `previous`: its old device ID, its old person and its number of unsent events.
+- **Same person:** the hub keeps the device ID, replaces the token and lifts a revocation. If it does not know the ID, for example after a restore, it adds the device with that ID.
+- **Another person, events unsent:** `409`. The code stays usable. The phone must first be paired for the old person so that its events can be sent.
+- **Another person, nothing unsent:** a new device ID.
+- An ID that belongs to a different person on the hub, or to the hub itself, is never reused.
+
 ## Uploading events
 1. Send waiting events in sequence order, at most 500 at a time.
 2. The hub calls `receive()` for each, then checks what needs the database:
@@ -47,13 +56,21 @@ A lost reply is harmless: the phone sends the same events again, and they come b
 - A card that already belongs to another learner is **not** moved. The hub lists it as a conflict, and the next download shows the phone the true owner.
 - A phone may save only `SUBJECT` groups. Register classes come from the SA-SAMS import.
 
+### Events made on the hub
+What the clerk or principal does on the hub's own pages, such as settling a conflict or reviewing a level 5 incident, is recorded as events too, with the same checks. Each person has a hub device `hub-<person>` for this. It has no token, so no phone can use it.
+
+## Photos
+JPEG only, at most 1 MB, else `413` or `415`. The hub makes its own smaller copy, which also removes location data, and replies to `PUT` with the new version as plain text. `GET` answers `404` if there is no photo.
+
 ## Downloading changes
 - The cursor is a counter on the hub, not a time. Start at 0 and send back the last `cursor` received.
 - Save each page and its cursor in one database transaction. Repeat while `more` is true.
 - A group is always sent whole and replaces the phone's copy. `active = false` means no longer in use.
 - `reset = true`, for example after the hub was restored from a backup, means: clear the downloaded copies and start again from 0. **Never clear the phone's own events.**
 
-After a restore, the hub may lack events that phones already marked as stored. The hub therefore gives each phone the highest sequence number it holds in the `X-Kena-Last-Sequence` header of every `/v1/changes` reply. The phone sets its later stored events back to waiting.
+After a restore, the hub may lack events that phones already marked as stored. The hub therefore gives each phone the highest sequence number it holds in the `X-Kena-Last-Sequence` header of every `/v1/changes` reply. The phone sets its later stored events back to waiting, but only those made with its current device ID.
+
+The hub makes `reset` work like this. A restore moves the counter and every `changed_at` up to a new base, far above anything handed out before. A cursor above the counter, or between 0 and the base, then gets `reset = true` with no records and `cursor = 0`.
 
 ## Time
 - Phone and hub measure the offset at each contact: hub time minus phone time.

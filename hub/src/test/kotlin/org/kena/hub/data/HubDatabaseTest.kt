@@ -74,7 +74,7 @@ class HubDatabaseTest {
         db = HubDatabase.open(folder.resolve("hub.db"))
         assertEquals(1, one("SELECT count(*) FROM event") { it.getInt(1) })
         assertEquals(1, one("PRAGMA foreign_keys") { it.getInt(1) })
-        assertEquals(1, one("PRAGMA user_version") { it.getInt(1) })
+        assertEquals(2, one("PRAGMA user_version") { it.getInt(1) })
         assertFailsWith<SQLException> { run("INSERT INTO card VALUES ('QR:B', 'nobody', 1, 1)") }
     }
 

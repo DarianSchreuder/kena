@@ -54,6 +54,9 @@ enum class SyncState {
 )
 data class EventRow(
     @PrimaryKey val id: String,
+    /** Who and what made it. A phone can be paired again for someone else, so this is not always the current link. */
+    val deviceId: String,
+    val personId: String,
     val sequence: Long,
     val phoneTimeMillis: Long,
     val clockOffsetMillis: Long,
@@ -66,6 +69,13 @@ data class EventRow(
     val syncState: SyncState = SyncState.WAITING,
     val refusal: String? = null,
 )
+
+/**
+ * A learner's photo, inside the encrypted database. [version] is null for a photo taken on this phone that
+ * the hub does not have yet; such a photo is never cleared by a download.
+ */
+@Entity(tableName = "photo")
+data class PhotoRow(@PrimaryKey val learnerId: String, val version: String?, val jpeg: ByteArray)
 
 /** The hub this phone is paired with. One row at most. */
 @Entity(tableName = "hub_link")
