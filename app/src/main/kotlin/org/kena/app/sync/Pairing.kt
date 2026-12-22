@@ -11,8 +11,8 @@ import org.kena.app.data.clearDownloaded
 import org.kena.core.CertificatePin
 import org.kena.core.Clock
 import org.kena.core.DeviceId
+import org.kena.core.ElsewhereRecords
 import org.kena.core.KenaJson
-import org.kena.core.PairReply
 import org.kena.core.PairRequest
 import org.kena.core.PairingInvite
 import org.kena.core.PersonId
@@ -59,19 +59,37 @@ class Pairing(
         if (sameHubOnly && link != null && link.pin != invite.pin) {
             return@exclusive PairOutcome.Failed("This is not your school's hub.")
         }
-        val previous = link?.let {
-            PreviousPairing(DeviceId(it.deviceId), PersonId(it.personId), db.events().waitingCountOf(it.deviceId))
+        val leaving = link != null && link.pin != invite.pin
+        // Going back to a hub it was paired with before, the phone needs its old ID there.
+        val before = if (leaving) db.otherHubs().lastWith(invite.pin) else null
+        val previous = when {
+            before != null -> previous(before.deviceId, before.personId, db.events().unsentCountOf(before.deviceId))
+            link == null -> null
+            leaving -> previous(link.deviceId, link.personId, db.events().notStoredCountOf(link.deviceId))
+            else -> previous(link.deviceId, link.personId, unsentHere(link))
+        }
+        val elsewhere = link?.let {
+            ElsewhereRecords(
+                if (leaving) db.events().countNotFor(invite.pin) else db.events().elsewhereCount(),
+                if (before != null) db.events().notStoredCountOf(it.deviceId) else 0,
+            )
         }
         var asked = false
         try {
             val hub = finder.find(invite.url, CertificatePin.parse(invite.pin))
-            val before = now()
+            val sent = now()
             asked = true
-            val reply = hub.client.pair(PairRequest(invite.code, deviceName, before, previous))
-            val offset = Clock.offset(reply.hubTimeMillis, before + (now() - before) / 2)
-            save(link, HubLinkRow(1, hub.url, invite.pin, reply.token, reply.device.value, reply.person.value, offset), reply)
+            val reply = hub.client.pair(PairRequest(invite.code, deviceName, sent, previous, elsewhere))
+            val offset = Clock.offset(reply.hubTimeMillis, sent + (now() - sent) / 2)
+            save(
+                link,
+                HubLinkRow(
+                    1, hub.url, invite.pin, reply.token, reply.device.value, reply.person.value, offset,
+                    carryOver = reply.carryOver,
+                ),
+            )
         } catch (e: HubError) {
-            PairOutcome.Failed(refused(e.code, previous))
+            PairOutcome.Failed(refused(e.code, link, leaving))
         } catch (e: SSLException) {
             PairOutcome.Failed("That computer is not the hub shown in the code. Make a new code on the hub.")
         } catch (e: IOException) {
@@ -85,26 +103,45 @@ class Pairing(
     }
 
     /** The new pairing, from cursor 0, and the end of the old PIN are saved together. */
-    private suspend fun save(old: HubLinkRow?, link: HubLinkRow, reply: PairReply): PairOutcome =
+    private suspend fun save(old: HubLinkRow?, link: HubLinkRow): PairOutcome =
         try {
             db.withTransaction {
                 // Another hub's records have nothing to do with this one.
-                if (old != null && old.pin != link.pin) db.clearDownloaded()
+                if (old != null && old.pin != link.pin) {
+                    db.otherHubs().leave(old.pin, link.pin)
+                    db.clearDownloaded()
+                }
                 db.hubLink().save(link)
-                listOf(PinStore.HASH, PinStore.TRIES, SyncSettings.PAIR_AGAIN, SyncSettings.MESSAGE, SyncSettings.LAST_CONTACT)
-                    .forEach { db.settings().remove(it) }
+                if (link.carryOver) db.events().recallElsewhere()
+                listOf(
+                    PinStore.HASH, PinStore.TRIES, SyncSettings.PAIR_AGAIN, SyncSettings.HELD, SyncSettings.MESSAGE,
+                    SyncSettings.LAST_CONTACT,
+                ).forEach { db.settings().remove(it) }
             }
             PairOutcome.Done
         } catch (e: RuntimeException) {
             PairOutcome.Failed("The hub accepted the code, but this phone could not save it. Make a new code on the hub.")
         }
 
-    private suspend fun refused(code: Int, previous: PreviousPairing?): String = when (code) {
+    private fun previous(device: String, person: String, unsent: Int) =
+        PreviousPairing(DeviceId(device), PersonId(person), unsent)
+
+    /** What would be stranded if this phone were now paired for someone else at the same hub. */
+    private suspend fun unsentHere(link: HubLinkRow): Int = db.events().unsentCountOf(link.deviceId) +
+        if (link.carryOver) db.events().unsentElsewhere().size else 0
+
+    private suspend fun refused(code: Int, link: HubLinkRow?, leaving: Boolean): String = when (code) {
         403 -> "That code is wrong, already used or too old. Make a new one on the hub."
         409 -> {
-            val name = previous?.let { db.school().person(it.person.value)?.name } ?: "the previous person"
-            "This phone still has ${previous?.unsent ?: 0} record(s) from $name that the hub does not have. " +
-                "First pair it for $name again, so that they can be sent."
+            val name = link?.let { db.school().person(it.personId)?.name } ?: "the previous person"
+            val unsent = link?.let { if (leaving) db.events().notStoredCountOf(it.deviceId) else unsentHere(it) } ?: 0
+            val start = "This phone still has $unsent record(s) from $name that the hub does not have. "
+            if (leaving) {
+                start + "They were made for another hub. Send them there first. If that hub is lost for good, ask for a " +
+                    "code with the box for a lost hub ticked."
+            } else {
+                start + "First pair it for $name again, so that they can be sent."
+            }
         }
         429 -> "Too many wrong codes. Wait a minute and try again."
         else -> "The hub could not pair this phone (error $code)."

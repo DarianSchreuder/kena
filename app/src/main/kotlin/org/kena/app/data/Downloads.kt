@@ -16,6 +16,11 @@ suspend fun KenaDatabase.applyPage(page: ChangesReply) = withTransaction {
     school.putPeople(page.people.map { it.toRow() })
     school.putCodes(page.codes.map { it.toRow() })
     hubLink().setCursor(page.cursor)
+    if (page.reset) {
+        // A restored hub may have lost the copies it had of events it could not store.
+        events().wakeAll()
+        if (hubLink().get()?.carryOver == true) events().recallElsewhere()
+    }
 }
 
 /** Clears only copies of hub records. Events, settings and photos the hub does not have yet stay. */

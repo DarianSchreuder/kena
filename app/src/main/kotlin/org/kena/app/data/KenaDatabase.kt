@@ -1,6 +1,7 @@
 package org.kena.app.data
 
 import android.content.Context
+import androidx.room.AutoMigration
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -51,20 +52,26 @@ interface HubLinkDao {
 
     @Query("UPDATE hub_link SET cursor = :cursor WHERE id = 1")
     suspend fun setCursor(cursor: Long)
+
+    @Query("UPDATE hub_link SET carryOver = :allowed WHERE id = 1")
+    suspend fun setCarryOver(allowed: Boolean)
 }
 
 @Database(
     entities = [
         Setting::class, HubLinkRow::class, EventRow::class, LearnerRow::class, GroupRow::class,
         GroupMemberRow::class, CardRow::class, PersonRow::class, IncidentCodeRow::class, PhotoRow::class,
+        OtherHubDevice::class, OtherHubName::class,
     ],
-    version = 1,
+    version = 2,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
 )
 abstract class KenaDatabase : RoomDatabase() {
     abstract fun settings(): SettingDao
     abstract fun hubLink(): HubLinkDao
     abstract fun events(): EventDao
     abstract fun school(): SchoolDao
+    abstract fun otherHubs(): OtherHubDao
 
     companion object {
         /** Opens the encrypted database. Do not call on the main thread. */

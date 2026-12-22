@@ -12,6 +12,7 @@ import org.kena.core.EventId
 import org.kena.core.KenaJson
 import org.kena.core.Payload
 import org.kena.core.PersonId
+import org.kena.core.SequenceRange
 import org.kena.core.SessionKey
 import org.kena.core.UploadReply
 
@@ -69,15 +70,64 @@ abstract class EventDao {
     @Query("SELECT * FROM event WHERE syncState = 'REFUSED' ORDER BY sequence")
     abstract suspend fun refused(): List<EventRow>
 
-    /** [skip] are events the hub could not take in this run; they must not hold up the rest. */
-    @Query("SELECT * FROM event WHERE syncState = 'WAITING' AND id NOT IN (:skip) ORDER BY sequence LIMIT :limit")
-    abstract suspend fun waitingExcept(skip: Collection<String>, limit: Int): List<EventRow>
+    /** What was made for the hub this phone is paired with and is not on it, in order. */
+    @Query("SELECT $UNSENT WHERE syncState IN ('WAITING', 'SET_ASIDE') AND deviceId NOT IN ($ELSEWHERE) ORDER BY sequence")
+    abstract suspend fun unsent(): List<Unsent>
 
-    @Query("SELECT count(*) FROM event WHERE syncState = 'WAITING' AND deviceId = :device")
-    abstract suspend fun waitingCountOf(device: String): Int
+    /** The same for events made for other hubs. */
+    @Query("SELECT $UNSENT WHERE syncState IN ('WAITING', 'SET_ASIDE') AND deviceId IN ($ELSEWHERE) ORDER BY sequence")
+    abstract suspend fun unsentElsewhere(): List<Unsent>
 
-    @Query("SELECT count(*) FROM event WHERE syncState = 'WAITING'")
+    @Query("SELECT * FROM event WHERE id IN (:ids) ORDER BY sequence")
+    abstract suspend fun byIds(ids: Collection<String>): List<EventRow>
+
+    /** Of one device: what neither the hub nor its clerk has. */
+    @Query(
+        "SELECT count(*) FROM event WHERE deviceId = :device " +
+            "AND (syncState = 'WAITING' OR syncState = 'SET_ASIDE' AND refusal IS NULL)",
+    )
+    abstract suspend fun unsentCountOf(device: String): Int
+
+    /** As [unsentCountOf], for when that hub's copies are of no use any more. */
+    @Query("SELECT count(*) FROM event WHERE deviceId = :device AND syncState IN ('WAITING', 'SET_ASIDE')")
+    abstract suspend fun notStoredCountOf(device: String): Int
+
+    @Query("SELECT count(*) FROM event WHERE syncState != 'REFUSED' AND deviceId IN ($ELSEWHERE)")
+    abstract suspend fun elsewhereCount(): Int
+
+    /** Everything not made for the hub with this certificate, which is not the one the phone is paired with. */
+    @Query(
+        "SELECT count(*) FROM event WHERE syncState != 'REFUSED' " +
+            "AND deviceId NOT IN (SELECT deviceId FROM other_hub_device WHERE hubPin = :hubPin)",
+    )
+    abstract suspend fun countNotFor(hubPin: String): Int
+
+    @Query("SELECT count(*) FROM event WHERE syncState = 'STORED' AND deviceId IN ($ELSEWHERE)")
+    abstract suspend fun handedOverCount(): Int
+
+    /** All that was made for other hubs has to be handed over (again). */
+    @Query("UPDATE event SET syncState = 'WAITING' WHERE syncState IN ('STORED', 'SET_ASIDE') AND deviceId IN ($ELSEWHERE)")
+    abstract suspend fun recallElsewhere()
+
+    @Query("SELECT count(*) FROM event WHERE syncState = 'WAITING' AND deviceId NOT IN ($ELSEWHERE)")
     abstract fun watchWaitingCount(): Flow<Int>
+
+    @Query("SELECT count(*) FROM event WHERE syncState IN ('WAITING', 'SET_ASIDE') AND deviceId IN ($ELSEWHERE)")
+    abstract fun watchWaitingElsewhere(): Flow<Int>
+
+    @Query("SELECT * FROM event WHERE syncState = 'SET_ASIDE' AND deviceId NOT IN ($ELSEWHERE) ORDER BY sequence DESC")
+    abstract fun watchSetAside(): Flow<List<EventRow>>
+
+    /** The teacher asks for another try. */
+    @Query("UPDATE event SET syncState = 'WAITING', refusal = NULL, tries = 0, triedMillis = NULL WHERE syncState = 'SET_ASIDE'")
+    abstract suspend fun wakeAll()
+
+    /** The hub failed on this event alone. Only [setAside] takes it out of the queue. */
+    @Query(
+        "UPDATE event SET tries = :tries, triedMillis = :hubTime, " +
+            "syncState = CASE WHEN :setAside THEN 'SET_ASIDE' ELSE syncState END WHERE id = :id AND syncState IN ('WAITING', 'SET_ASIDE')",
+    )
+    abstract suspend fun noteFailure(id: String, tries: Int, hubTime: Long, setAside: Boolean)
 
     @Query("SELECT * FROM event WHERE syncState = 'REFUSED' ORDER BY sequence DESC")
     abstract fun watchRefused(): Flow<List<EventRow>>
@@ -105,21 +155,59 @@ abstract class EventDao {
     )
     abstract fun watchLearner(person: String, learner: String): Flow<List<EventRow>>
 
-    /** The hub lost events after being restored, so they have to be sent again. */
-    @Query("UPDATE event SET syncState = 'WAITING' WHERE syncState = 'STORED' AND deviceId = :device AND sequence > :last")
-    abstract suspend fun rewind(device: String, last: Long): Int
+    @Query(
+        "UPDATE event SET syncState = 'WAITING' WHERE syncState = 'STORED' AND deviceId = :device " +
+            "AND sequence > :after AND sequence < :before",
+    )
+    protected abstract suspend fun sendAgain(device: String, after: Long, before: Long)
+
+    @Query(
+        "UPDATE event SET syncState = 'WAITING', refusal = NULL WHERE syncState = 'SET_ASIDE' AND deviceId = :device " +
+            "AND sequence BETWEEN :first AND :last",
+    )
+    protected abstract suspend fun wake(device: String, first: Long, last: Long)
+
+    /**
+     * [held] is exactly what the hub has of [device]. Whatever it lost, for example by being restored, waits
+     * again. An event that was set aside and is on the hub after all is sent once more, to have it confirmed.
+     */
+    @Transaction
+    open suspend fun applyHeld(device: String, held: List<SequenceRange>) {
+        var after = 0L
+        for (range in held.sortedBy { it.first }) {
+            if (range.first > after + 1) sendAgain(device, after, range.first)
+            wake(device, range.first, range.last)
+            after = maxOf(after, range.last)
+        }
+        sendAgain(device, after, Long.MAX_VALUE)
+    }
 
     @Query("UPDATE event SET syncState = 'STORED', refusal = NULL WHERE id = :id")
     protected abstract suspend fun markStored(id: String)
 
-    @Query("UPDATE event SET syncState = 'REFUSED', refusal = :reason WHERE id = :id AND syncState = 'WAITING'")
+    @Query(
+        "UPDATE event SET syncState = 'REFUSED', refusal = :reason WHERE id = :id AND syncState IN ('WAITING', 'SET_ASIDE')",
+    )
     protected abstract suspend fun markRefused(id: String, reason: String)
+
+    @Query(
+        "UPDATE event SET syncState = 'SET_ASIDE', refusal = '$HUB_HAS_COPY', tries = tries + 1, triedMillis = :hubTime " +
+            "WHERE id = :id AND syncState IN ('WAITING', 'SET_ASIDE')",
+    )
+    protected abstract suspend fun markFailed(id: String, hubTime: Long)
 
     /** [sent] are the IDs in upload order. An event the reply does not mention stays waiting. */
     @Transaction
     open suspend fun applyReply(sent: List<String>, reply: UploadReply) {
         reply.stored.forEach { if (it.value in sent) markStored(it.value) }
         reply.refused.forEach { refusal -> sent.getOrNull(refusal.index)?.let { markRefused(it, refusal.reason.name) } }
+        reply.failed.forEach { failure -> sent.getOrNull(failure.index)?.let { markFailed(it, reply.hubTimeMillis) } }
+    }
+
+    private companion object {
+        const val ELSEWHERE = "SELECT deviceId FROM other_hub_device"
+        const val UNSENT =
+            "id, replaces, learnerId, groupId, sessionDate, period, syncState, refusal, tries, triedMillis FROM event"
     }
 }
 

@@ -74,6 +74,7 @@ object Kena {
             AppContainer(application, KenaDatabase.open(application)).also {
                 SyncSchedule.periodic(application)
                 SyncSchedule.soon(application)
+                SyncSchedule.whenNetworkReturns(application)
                 container = it
             }
         }

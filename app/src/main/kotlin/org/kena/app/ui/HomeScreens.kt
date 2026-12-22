@@ -82,6 +82,9 @@ fun HomeScreen(link: HubLinkRow, actions: HomeActions) {
     val settings = app.db.settings()
     val rows by remember(today) { app.db.events().watchDate(link.personId, today.toString()) }.collectAsState(emptyList())
     val opened by remember { settings.watch(Opened.SETTING) }.collectAsState(null)
+    val held by remember { settings.watch(SyncSettings.HELD) }.collectAsState(null)
+    val elsewhere by remember { app.db.events().watchWaitingElsewhere() }.collectAsState(0)
+    val setAside by remember { app.db.events().watchSetAside() }.collectAsState(emptyList<EventRow>())
     val waiting by remember { app.db.events().watchWaitingCount() }.collectAsState(0)
     val refused by remember { app.db.events().watchRefused() }.collectAsState(emptyList<EventRow>())
     val contact by remember { settings.watch(SyncSettings.LAST_CONTACT) }.collectAsState(null)
@@ -100,6 +103,13 @@ fun HomeScreen(link: HubLinkRow, actions: HomeActions) {
                     Button(actions.pair) { Text("Pair again") }
                 }
             }
+        }
+        if (held != null) {
+            Text(
+                "The hub was restored from a backup, and someone at the hub has to confirm this phone. Nothing is lost. " +
+                    "Go on working: sending starts again by itself once the phone is confirmed.",
+                color = MaterialTheme.colorScheme.error,
+            )
         }
         if (abs(link.clockOffsetMillis) > Clock.TOLERANCE_MILLIS) {
             Text(
@@ -128,8 +138,39 @@ fun HomeScreen(link: HubLinkRow, actions: HomeActions) {
         Text("Sync with the hub", style = MaterialTheme.typography.titleMedium)
         Text("Last contact: ${contact?.toLongOrNull()?.let(::timeText) ?: "not yet"}")
         Text("$waiting record(s) waiting to be sent")
+        if (elsewhere > 0) {
+            Text(
+                if (link.carryOver) {
+                    "$elsewhere record(s) from the lost hub waiting to be handed over"
+                } else {
+                    "$elsewhere record(s) were made for another hub and stay on this phone. If that hub is lost for good, " +
+                        "ask for a pairing code with the box for a lost hub ticked."
+                },
+            )
+        }
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         OutlinedButton({ app.syncNow() }, enabled = !syncing) { Text(if (syncing) "Syncing…" else "Sync now") }
+
+        if (setAside.isNotEmpty()) {
+            Text("The hub has an error with these", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "They are kept on this phone and tried again now and then. A register or correction that needs one of " +
+                    "them waits too. Tell the clerk.",
+            )
+            setAside.forEach { row ->
+                Text(school.describe(row.event().payload))
+                HorizontalDivider()
+            }
+            OutlinedButton(
+                {
+                    app.scope.launch {
+                        app.db.events().wakeAll()
+                        app.syncNow()
+                    }
+                },
+                enabled = !syncing,
+            ) { Text("Try again") }
+        }
 
         if (refused.isNotEmpty()) {
             Text("The hub did not accept these", style = MaterialTheme.typography.titleMedium)

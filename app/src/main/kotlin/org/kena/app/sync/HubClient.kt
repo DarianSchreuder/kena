@@ -17,23 +17,21 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.kena.core.CarriedRequest
 import org.kena.core.CertificatePin
 import org.kena.core.ChangesReply
 import org.kena.core.HubStatus
 import org.kena.core.KenaJson
-import org.kena.core.LAST_SEQUENCE_HEADER
 import org.kena.core.LearnerId
 import org.kena.core.PairReply
 import org.kena.core.PairRequest
 import org.kena.core.PinnedTrustManager
+import org.kena.core.StoredReply
 import org.kena.core.UploadReply
 import org.kena.core.UploadRequest
 
 /** The hub answered, but not with success. */
 class HubError(val code: Int) : IOException("Hub answered $code")
-
-/** [lastSequence] is the highest sequence number the hub holds for this phone. */
-data class ChangesPage(val reply: ChangesReply, val lastSequence: Long?)
 
 /** The network the hub is on. Sockets and name lookups both have to use it. */
 data class Route(val sockets: SocketFactory, val dns: Dns) {
@@ -84,10 +82,18 @@ class HubClient(
             KenaJson.decodeFromString(it.body.string())
         }
 
-    suspend fun changes(token: String, since: Long): ChangesPage {
+    suspend fun carry(token: String, request: CarriedRequest): UploadReply =
+        call(request("v1/carried", token).post(json(KenaJson.encodeToString(request)))) {
+            KenaJson.decodeFromString(it.body.string())
+        }
+
+    suspend fun stored(token: String): StoredReply =
+        call(request("v1/stored", token)) { KenaJson.decodeFromString(it.body.string()) }
+
+    suspend fun changes(token: String, since: Long): ChangesReply {
         val url = url("v1/changes").newBuilder().addQueryParameter("since", since.toString()).build()
         return call(Request.Builder().url(url).header("Authorization", "Bearer $token")) {
-            ChangesPage(KenaJson.decodeFromString(it.body.string()), it.header(LAST_SEQUENCE_HEADER)?.toLongOrNull())
+            KenaJson.decodeFromString(it.body.string())
         }
     }
 

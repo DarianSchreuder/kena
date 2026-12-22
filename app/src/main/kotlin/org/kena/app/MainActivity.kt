@@ -74,6 +74,10 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         app?.lock?.shown()
+        // Whoever opens the app may have just come back to school.
+        app?.run {
+            scope.launch { if (db.events().waitingCount() > 0) sendSoon() }
+        }
     }
 
     override fun onStop() {
