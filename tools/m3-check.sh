@@ -10,7 +10,7 @@ Usage: mise exec -- tools/m3-check.sh [loop|all]
   all    every instrumented test of the app, including those that need a running hub
 
 Starts what is missing (emulator kena37, hub lab), and stops only what it started. Returns 0 only if tests ran
-and none failed. Logs go to build/m3-check/<time>, or to the folder in M3_LOGS.
+and none failed. Logs go to build/m3-check/<time>, or to a new folder in M3_LOGS.
 TEXT
 }
 
@@ -209,6 +209,8 @@ run_tests() {
         grep -E '^INSTRUMENTATION_(FAILED|ABORTED)|shortMsg=' "$log" | sed 's/^/    /' || true
     fi
 }
+
+[[ ! -e $logs/lab ]] || fail "$logs holds the hubs of an earlier run, choose another folder"
 
 say "Building"
 run ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :hub:testClasses --console=plain >"$logs/build.log" 2>&1 ||
