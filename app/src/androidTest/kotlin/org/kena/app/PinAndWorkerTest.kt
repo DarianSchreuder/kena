@@ -116,7 +116,13 @@ class PinAndWorkerTest {
         WorkManagerTestInitHelper.initializeTestWorkManager(phone.context, configuration)
         val manager = WorkManager.getInstance(phone.context)
         val driver = WorkManagerTestInitHelper.getTestDriver(phone.context)!!
-        fun work() = manager.getWorkInfosForUniqueWork(SyncSchedule.SOON).get()
+        fun read() = manager.getWorkInfosForUniqueWork(SyncSchedule.SOON).get()
+
+        /**
+         * While a run is finishing on its own thread, [SyncSchedule.soon] only queues its look at the work. What it
+         * then schedules is in the queue once a first read has been answered, so the second one shows it.
+         */
+        fun work() = read().let { read() }
         suspend fun await(what: String, check: () -> Boolean) {
             repeat(200) { if (check()) return else delay(50) }
             throw AssertionError("$what: ${work()}")
