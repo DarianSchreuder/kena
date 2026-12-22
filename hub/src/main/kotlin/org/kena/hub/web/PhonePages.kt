@@ -5,8 +5,10 @@ import kotlinx.html.a
 import kotlinx.html.button
 import kotlinx.html.div
 import kotlinx.html.h2
+import kotlinx.html.li
 import kotlinx.html.p
 import kotlinx.html.td
+import kotlinx.html.ul
 import kotlinx.serialization.encodeToString
 import org.kena.core.DeviceId
 import org.kena.core.KenaJson
@@ -54,7 +56,12 @@ internal val phoneRoutes = listOf(
         Reply.Page("Pair ${person.name}'s phone") {
             p { +"Open Kena on the phone and scan this code. It works once, for 10 minutes." }
             div("invite") { qrCode(KenaJson.encodeToString(invite)) }
-            p("quiet") { +"Hub address in the code: ${invite.url}" }
+            p { +"If the camera does not work, type these on the phone instead:" }
+            ul {
+                li { +"Hub address: ${invite.url}" }
+                li { +"Fingerprint: ${invite.pin}" }
+                li { +"Pairing code: ${invite.code}" }
+            }
             p { a(href = "/phones") { +"Done" } }
         }
     },

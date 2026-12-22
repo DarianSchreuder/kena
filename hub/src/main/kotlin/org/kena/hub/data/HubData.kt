@@ -70,8 +70,15 @@ interface HubData {
     /**
      * Every attendance mark and submission whose session date is in the range, and every event that corrects
      * or withdraws one of them, directly or through other corrections. Safe to pass to `buildRegister`.
+     * With [learner], other learners' marks are left out, so only that learner's entry can be relied on.
      */
-    fun registerEvents(from: LocalDate, to: LocalDate): List<TimedEvent>
+    fun registerEvents(from: LocalDate, to: LocalDate, learner: LearnerId? = null): List<TimedEvent>
+
+    /**
+     * Dates on which different people marked the same learner in the same session. Only these can hold a
+     * conflict, but not all of them do: `buildRegister` decides. It saves reading a whole year of events.
+     */
+    fun datesMarkedByDifferentPeople(): List<LocalDate>
 
     /**
      * Every incident recorded in the range (by hub time in [zone]), with all its corrections, withdrawals and

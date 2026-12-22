@@ -65,7 +65,7 @@ internal val learnerRoutes = listOf(
         val groups = data.groups()
         val from = today.minusDays(DAYS_SHOWN)
         val groupById = groups.associateBy { it.id }
-        val attendance = bySession(data.registerEvents(from, LAST_DATE))
+        val attendance = bySession(data.registerEvents(from, LAST_DATE, learner.id))
             .mapNotNull { (session, events) ->
                 val register = register(session, groupById[session.group], events)
                 // A register that was not submitted says nothing about learners without a mark.

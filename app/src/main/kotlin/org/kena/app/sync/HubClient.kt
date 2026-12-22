@@ -92,7 +92,7 @@ class HubClient(
     }
 
     suspend fun photo(token: String, learner: LearnerId, version: String): ByteArray {
-        val url = photoUrl(learner).newBuilder().addQueryParameter("v", version).build()
+        val url = photoUrl(learner).newBuilder().addQueryParameter("version", version).build()
         return call(Request.Builder().url(url).header("Authorization", "Bearer $token")) { it.body.bytes() }
     }
 

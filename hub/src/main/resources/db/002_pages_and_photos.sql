@@ -21,3 +21,6 @@ CREATE TABLE problem (
 
 ALTER TABLE refused_event ADD COLUMN resolved_by TEXT REFERENCES person (id);
 ALTER TABLE refused_event ADD COLUMN resolved_millis INTEGER;
+
+-- For finding learners marked by different people without reading every event.
+CREATE INDEX event_marks ON event (session_date, group_id, period, learner_id, person_id) WHERE type = 'attendance';

@@ -16,16 +16,17 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.kena.app.data.StoredReaderFormats
+import org.kena.app.scan.AndroidCardScanner
 import org.kena.app.scan.CardScanner
 import org.kena.app.scan.ReaderFormats
 import org.kena.app.ui.AppContainer
 import org.kena.app.ui.Kena
-import org.kena.app.ui.NoCardScanner
 import org.kena.app.ui.Root
 import org.kena.core.LfFormat
 
 /** The one place that says which scanner the app uses. Tests put a fake one here. */
-var createScanner: (ComponentActivity, ReaderFormats) -> CardScanner = { _, _ -> NoCardScanner() }
+var createScanner: (ComponentActivity, ReaderFormats) -> CardScanner =
+    { activity, formats -> AndroidCardScanner(activity, formats) }
 
 class MainActivity : ComponentActivity() {
     private lateinit var scanner: CardScanner

@@ -19,8 +19,8 @@ android {
         versionCode = 1
         versionName = "0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // For HubConnectionTest: ./gradlew :app:connectedDebugAndroidTest -PhubUrl=... -PhubPin=...
-        listOf("hubUrl", "hubPin").forEach { name ->
+        // For HubConnectionTest: ./gradlew :app:connectedDebugAndroidTest -PhubUrl=... -PhubPin=... -PhubCode=...
+        listOf("hubUrl", "hubPin", "hubCode").forEach { name ->
             providers.gradleProperty(name).orNull?.let { testInstrumentationRunnerArguments[name] = it }
         }
     }

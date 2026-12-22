@@ -130,6 +130,10 @@ class JoinedHubTest {
                 assertTrue("Nothing to fix" in browser.get("/packs/fixes").text)
 
                 second.upload(second.event(Payload.Attendance(session, learners[1].id, AttendanceStatus.ABSENT)))
+                assertEquals(listOf(TODAY), hub.store.datesMarkedByDifferentPeople())
+                val history = hub.store.registerEvents(TODAY, TODAY, learners[1].id).map { it.event.payload }
+                assertEquals(2, history.count { it is Payload.Attendance })
+                assertEquals(1, history.count { it is Payload.Submitted })
                 assertTrue(learners[1].surname in browser.get("/conflicts").text)
                 browser.ok(
                     "/conflicts/settle", "group" to classA.id.value, "date" to "$TODAY", "period" to "",

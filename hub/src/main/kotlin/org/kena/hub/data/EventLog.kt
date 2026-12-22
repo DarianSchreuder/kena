@@ -12,6 +12,7 @@ import org.kena.core.DeviceId
 import org.kena.core.Event
 import org.kena.core.EventId
 import org.kena.core.KenaJson
+import org.kena.core.LearnerId
 import org.kena.core.MAX_EVENTS_PER_UPLOAD
 import org.kena.core.Payload
 import org.kena.core.Person
@@ -200,15 +201,21 @@ internal class EventLog(
     private fun timed(row: java.sql.ResultSet) =
         TimedEvent(KenaJson.decodeFromString<Event>(row.getString(1)), row.getLong(2), row.getBoolean(3))
 
-    fun registerEvents(from: LocalDate, to: LocalDate): List<TimedEvent> = db.read {
+    fun registerEvents(from: LocalDate, to: LocalDate, learner: LearnerId?): List<TimedEvent> = db.read {
         db.query(
             "WITH RECURSIVE chain(id) AS (" +
-                "SELECT id FROM event WHERE session_date BETWEEN ? AND ? AND type IN ('attendance', 'submitted') " +
+                "SELECT id FROM event WHERE session_date BETWEEN ?1 AND ?2 AND type IN ('attendance', 'submitted') " +
+                "AND (?3 IS NULL OR learner_id IS NULL OR learner_id = ?3) " +
                 "UNION SELECT event.id FROM event JOIN chain ON event.replaces = chain.id) " +
                 "SELECT $columns FROM event WHERE id IN (SELECT id FROM chain)",
-            from.toString(), to.toString(), row = ::timed,
+            from.toString(), to.toString(), learner?.value, row = ::timed,
         ).sorted()
     }
+
+    fun datesMarkedByDifferentPeople(): List<LocalDate> = db.query(
+        "SELECT DISTINCT session_date FROM (SELECT session_date FROM event WHERE type = 'attendance' " +
+            "GROUP BY session_date, group_id, period, learner_id HAVING min(person_id) <> max(person_id)) ORDER BY 1",
+    ) { LocalDate.parse(it.getString(1)) }
 
     fun incidentEvents(from: LocalDate, to: LocalDate): List<TimedEvent> = db.read {
         fun startOf(date: LocalDate): Long = date.atStartOfDay(zone).toInstant().toEpochMilli()

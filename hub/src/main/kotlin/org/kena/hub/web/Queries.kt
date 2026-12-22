@@ -68,7 +68,8 @@ internal data class Conflict(val session: SessionKey, val group: Group?, val lea
 
 internal fun Context.conflicts(): List<Conflict> {
     val groups: Map<GroupId, Group> = data.groups().associateBy { it.id }
-    return bySession(data.registerEvents(FIRST_DATE, LAST_DATE)).flatMap { (session, events) ->
+    val sessions = data.datesMarkedByDifferentPeople().flatMap { bySession(data.registerEvents(it, it)).entries }
+    return sessions.flatMap { (session, events) ->
         register(session, groups[session.group], events).learners.filterValues { it.conflict }.keys.map {
             Conflict(session, groups[session.group], it, marks(session, it, events))
         }

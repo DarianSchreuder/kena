@@ -136,15 +136,20 @@ class FakeHubData : HubData {
         return events.filter { it.event.id in ids }
     }
 
-    @Synchronized override fun registerEvents(from: LocalDate, to: LocalDate) = withCorrections(
+    @Synchronized override fun registerEvents(from: LocalDate, to: LocalDate, learner: LearnerId?) = withCorrections(
         events.filter {
             when (val p = it.event.payload) {
-                is Payload.Attendance -> p.session.date in from..to
+                is Payload.Attendance -> p.session.date in from..to && (learner == null || p.learner == learner)
                 is Payload.Submitted -> p.session.date in from..to
                 else -> false
             }
         },
     )
+
+    @Synchronized override fun datesMarkedByDifferentPeople(): List<LocalDate> = events
+        .mapNotNull { timed -> (timed.event.payload as? Payload.Attendance)?.let { it to timed.event.person } }
+        .groupBy({ it.first.session to it.first.learner }, { it.second })
+        .filterValues { it.distinct().size > 1 }.keys.map { it.first.date }.distinct().sorted()
 
     @Synchronized override fun incidentEvents(from: LocalDate, to: LocalDate): List<TimedEvent> {
         val first = events.filter {

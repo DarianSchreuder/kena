@@ -24,6 +24,9 @@ interface SchoolDao {
     @Query("SELECT * FROM learner_group ORDER BY name")
     fun watchGroups(): Flow<List<GroupRow>>
 
+    @Query("SELECT * FROM learner_group")
+    suspend fun groups(): List<GroupRow>
+
     @Query("SELECT * FROM learner_group WHERE id = :id")
     suspend fun group(id: String): GroupRow?
 

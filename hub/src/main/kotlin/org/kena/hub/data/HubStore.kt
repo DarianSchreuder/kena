@@ -87,7 +87,9 @@ class HubStore(
     }
 
     override fun record(by: PersonId, payload: Payload, replaces: EventId?): Event = events.record(by, payload, replaces)
-    override fun registerEvents(from: LocalDate, to: LocalDate) = events.registerEvents(from, to)
+    override fun registerEvents(from: LocalDate, to: LocalDate, learner: LearnerId?) =
+        events.registerEvents(from, to, learner)
+    override fun datesMarkedByDifferentPeople() = events.datesMarkedByDifferentPeople()
     override fun incidentEvents(from: LocalDate, to: LocalDate) = events.incidentEvents(from, to)
     override fun problems(includeResolved: Boolean) = events.problems(includeResolved)
     override fun resolveProblem(id: Long, by: PersonId) {
