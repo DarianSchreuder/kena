@@ -283,7 +283,7 @@ fun IncidentScreen(learner: LearnerId, person: String, correcting: EventId?, onB
         Button({ confirming = true }, Modifier.fillMaxWidth(), enabled = allowed && !saving) { Text("Check and save") }
     }
 
-    if (confirming && incident != null && chosen != null) {
+    if (confirming && incident != null) {
         val waits = if (chosen.level == 5) "\n\nLevel 5: it waits for the principal to confirm it." else ""
         Confirm(
             "Save this incident?",

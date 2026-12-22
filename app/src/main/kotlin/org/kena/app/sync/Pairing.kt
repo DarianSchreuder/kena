@@ -3,6 +3,7 @@ package org.kena.app.sync
 import androidx.room.withTransaction
 import java.io.IOException
 import javax.net.ssl.SSLException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.kena.app.data.HubLinkRow
 import org.kena.app.data.KenaDatabase
 import org.kena.app.data.PinStore
@@ -31,10 +32,10 @@ fun typedInvite(address: String, fingerprint: String, code: String): PairingInvi
 
 /** Accepts `192.168.1.10:8443` or a full https address. Plain http is refused. */
 fun hubUrl(address: String): String? {
-    val text = address.trim().trimEnd('/')
+    val text = address.trim()
     if (text.isEmpty() || text.any { it.isWhitespace() }) return null
     val url = if ("://" in text) text else "https://$text"
-    return url.takeIf { it.startsWith("https://", ignoreCase = true) && it.length > "https://".length }
+    return url.trimEnd('/').takeIf { url.toHttpUrlOrNull()?.isHttps == true }
 }
 
 sealed interface PairOutcome {

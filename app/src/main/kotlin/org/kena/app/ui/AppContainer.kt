@@ -57,7 +57,11 @@ class AppContainer(
 @SuppressLint("StaticFieldLeak") // Holds only the application context.
 object Kena {
     private val mutex = Mutex()
+    @Volatile
     private var container: AppContainer? = null
+
+    /** The container if it is already open, for an activity that is being rebuilt. */
+    fun current(): AppContainer? = container
 
     /** For tests. */
     fun install(replacement: AppContainer?) {

@@ -37,6 +37,8 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         scanner = createScanner(this, formats())
+        // Known at once after a rotation, so that the time in the background is still noticed in onStart.
+        app = Kena.current()
         setContent {
             app?.let { Root(it, scanner) } ?: Text("Opening…", Modifier.safeDrawingPadding())
         }

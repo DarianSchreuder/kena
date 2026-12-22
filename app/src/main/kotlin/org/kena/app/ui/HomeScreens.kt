@@ -1,5 +1,10 @@
 package org.kena.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -27,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
@@ -101,6 +107,7 @@ fun HomeScreen(link: HubLinkRow, actions: HomeActions) {
                 color = MaterialTheme.colorScheme.error,
             )
         }
+        LocalNetworkWarning()
         Button(actions.takeRegister, Modifier.fillMaxWidth()) { Text("Take a register") }
         Button(actions.logIncident, Modifier.fillMaxWidth()) { Text("Log incident") }
         OutlinedButton(actions.findLearner, Modifier.fillMaxWidth()) { Text("Find learner") }
@@ -132,6 +139,21 @@ fun HomeScreen(link: HubLinkRow, actions: HomeActions) {
                 HorizontalDivider()
             }
         }
+    }
+}
+
+/** Android lets the user withdraw the permission later; without it every sync just fails. */
+@Composable
+private fun LocalNetworkWarning() {
+    if (Build.VERSION.SDK_INT < 37) return
+    val context = LocalContext.current
+    fun allowed() =
+        context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+    var permitted by remember { mutableStateOf(allowed()) }
+    val ask = rememberLauncherForActivityResult(RequestPermission()) { permitted = it }
+    if (!permitted) {
+        Text("Kena may not use the school network, so it cannot reach the hub.", color = MaterialTheme.colorScheme.error)
+        OutlinedButton({ ask.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }) { Text("Allow") }
     }
 }
 
