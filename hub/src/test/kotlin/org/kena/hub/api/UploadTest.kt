@@ -203,7 +203,6 @@ class UploadTest {
             val broken = p.event(mark(1))
             val correction = p.event(mark(1, AttendanceStatus.LATE), broken.id)
             val after = p.event(mark(2))
-            hub.sql("SELECT 1") { }
             breakInserts("WHEN new.id = '${broken.id.value}' BEGIN SELECT RAISE(ABORT, 'x'); END")
             val reply = p.upload(good, broken, correction, after)
             assertEquals(listOf(good.id, after.id), reply.stored)
@@ -216,14 +215,14 @@ class UploadTest {
         val p = phone().pair(teacher)
         val events = listOf(p.event(mark(0)), p.event(mark(1)))
         // Not a constraint failure: stands for a disk that stops working half way through a batch.
-        breakInserts("WHEN new.id = '${events[1].id.value}' BEGIN SELECT * FROM missing_table; END", temporary = false)
+        breakInserts("WHEN new.id = '${events[1].id.value}' BEGIN SELECT * FROM missing_table; END")
         val answer = p.post("/v1/events", KenaJson.encodeToString(UploadRequest.serializer(), UploadRequest.of(0, events)))
         assertEquals(500, answer.code)
         assertEquals("", answer.text)
         assertEquals(0, hub.count("event"))
     }
 
-    private fun breakInserts(body: String, temporary: Boolean = false) {
+    private fun breakInserts(body: String) {
         java.sql.DriverManager.getConnection("jdbc:sqlite:${folder.resolve("hub.db")}").use { db ->
             db.createStatement().use { it.executeUpdate("CREATE TRIGGER broken BEFORE INSERT ON event $body") }
         }

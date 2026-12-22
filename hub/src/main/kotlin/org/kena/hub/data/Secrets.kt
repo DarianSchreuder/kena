@@ -25,7 +25,7 @@ internal fun SecureRandom.bytes(count: Int): ByteArray = ByteArray(count).also(:
 /** Stored as `pbkdf2-sha256$iterations$salt$hash`, so the cost can be raised later without locking anyone out. */
 internal class Passwords(private val iterations: Int, private val random: SecureRandom) {
     /** Checked for unknown names, so that they take as long as a wrong password. */
-    val dummy: String by lazy { hash("no such login") }
+    val dummy: String = hash("no such login")
 
     fun hash(password: String): String {
         val salt = random.bytes(16)
