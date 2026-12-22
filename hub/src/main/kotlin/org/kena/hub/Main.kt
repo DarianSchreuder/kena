@@ -45,6 +45,8 @@ private fun run() {
             store.close()
         },
     )
+    // What failed before may work now, for example after an update.
+    runCatching { store.retryFailed() }
     server.start()
     // The pages for the hub PC have their own listener, which the network cannot reach.
     pages.start()

@@ -172,6 +172,32 @@ class FakeHubData : HubData {
         refusedList.replaceAll { if (it.id == id) it.copy(resolved = true) else it }
     }
 
+    val failedList = mutableListOf<FailedEvent>()
+    val retried = mutableListOf<Long?>()
+    var unsettled = emptySet<MarkKey>()
+    @Synchronized override fun failedEvents(includeResolved: Boolean) = failedList.filter { includeResolved || !it.resolved }
+    @Synchronized override fun resolveFailed(id: Long, by: PersonId) {
+        failedList.replaceAll { if (it.id == id) it.copy(resolved = true) else it }
+    }
+    @Synchronized override fun retryFailed(id: Long?): Int {
+        retried += id
+        return 0
+    }
+    @Synchronized override fun unsettledMarks(from: LocalDate, to: LocalDate) =
+        unsettled.filterTo(mutableSetOf()) { it.session.date in from..to }
+
+    val carriedList = mutableListOf<CarriedPhone>()
+    val matched = mutableListOf<Pair<String, CarriedChoice?>>()
+    val accepted = mutableListOf<Triple<DeviceId, PersonId, String>>()
+    @Synchronized override fun carriedRecords() = carriedList.toList()
+    @Synchronized override fun matchCarried(device: DeviceId, kind: CarriedKind, oldId: String, choice: CarriedChoice?) {
+        matched += oldId to choice
+    }
+    @Synchronized override fun acceptCarried(device: DeviceId, oldPerson: PersonId, by: String): Int {
+        accepted += Triple(device, oldPerson, by)
+        return 1
+    }
+
     @Synchronized override fun captured() = capturedList.toList()
     @Synchronized override fun addCaptured(item: String, by: PersonId) {
         if (capturedList.none { it.item == item }) capturedList.add(CapturedItem(item, by, now))
@@ -181,14 +207,20 @@ class FakeHubData : HubData {
     }
 
     @Synchronized override fun phones() = phoneList.toList()
-    override fun invite(person: PersonId) =
-        PairingInvite(hubAddresses().first(), "ab".repeat(32), "INVITE-${UUID.randomUUID()}")
+    val invites = mutableListOf<Pair<PersonId, Boolean>>()
+    override fun invite(person: PersonId, carryOver: Boolean): PairingInvite {
+        invites += person to carryOver
+        return PairingInvite(hubAddresses().first(), "ab".repeat(32), "INVITE-${UUID.randomUUID()}")
+    }
     @Synchronized override fun setHubAddress(url: String?) {
         address = url
     }
     @Synchronized override fun hubAddresses() = listOfNotNull(address, "https://192.168.1.10:8443")
     @Synchronized override fun revokePhone(device: DeviceId) {
         phoneList.replaceAll { if (it.id == device) it.copy(revoked = true) else it }
+    }
+    @Synchronized override fun confirmPhone(device: DeviceId) {
+        phoneList.replaceAll { if (it.id == device) it.copy(held = false) else it }
     }
 
     /** A "spreadsheet" here is text: a line of headings, then comma-separated rows. */

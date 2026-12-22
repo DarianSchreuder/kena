@@ -19,7 +19,8 @@ class HubDatabaseTest {
     fun open() {
         db = HubDatabase.open(folder.resolve("hub.db"))
         run("INSERT INTO person VALUES ('p1', 'Teacher Example', 'TEACHER', 1, 1)")
-        run("INSERT INTO device VALUES ('d1', 'p1', 'Phone', 'hash', 0, NULL, 0)")
+        run("INSERT INTO device (id, person_id, name, token_hash, paired_at_millis, last_seen_millis, revoked) " +
+            "VALUES ('d1', 'p1', 'Phone', 'hash', 0, NULL, 0)")
         run("INSERT INTO learner VALUES ('l1', '00123', 'Acacia', 'Amber', 8, NULL, 1, 1)")
         run("INSERT INTO learner VALUES ('l2', '00124', 'Baobab', 'Basil', 8, NULL, 1, 1)")
     }
@@ -74,7 +75,7 @@ class HubDatabaseTest {
         db = HubDatabase.open(folder.resolve("hub.db"))
         assertEquals(1, one("SELECT count(*) FROM event") { it.getInt(1) })
         assertEquals(1, one("PRAGMA foreign_keys") { it.getInt(1) })
-        assertEquals(2, one("PRAGMA user_version") { it.getInt(1) })
+        assertEquals(3, one("PRAGMA user_version") { it.getInt(1) })
         assertFailsWith<SQLException> { run("INSERT INTO card VALUES ('QR:B', 'nobody', 1, 1)") }
     }
 

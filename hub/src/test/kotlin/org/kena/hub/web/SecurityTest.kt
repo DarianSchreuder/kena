@@ -42,6 +42,7 @@ class SecurityTest : WebTest() {
             "GET /cards", "POST /cards/issue", "POST /cards/block", "POST /cards/reissue", "GET /cards/print",
             "GET /registers", "GET /conflicts", "POST /conflicts/settle",
             "GET /problems", "POST /problems/resolve", "POST /refused/resolve",
+            "POST /failed/retry", "POST /failed/resolve",
             "GET /packs/attendance", "GET /packs/attendance.xlsx", "GET /packs/incidents", "GET /packs/incidents.xlsx",
             "GET /packs/fixes", "POST /packs/tick", "POST /packs/untick",
         )
@@ -49,7 +50,8 @@ class SecurityTest : WebTest() {
         allow(
             admins,
             "GET /people", "POST /people/save", "POST /logins/save", "POST /logins/delete",
-            "GET /phones", "POST /phones/invite", "POST /phones/revoke", "POST /phones/address",
+            "GET /phones", "POST /phones/invite", "POST /phones/revoke", "POST /phones/address", "POST /phones/confirm",
+            "GET /carried", "POST /carried/match", "POST /carried/accept",
             "GET /codes", "POST /codes/save",
             "GET /import", "POST /import/upload", "GET /import/columns", "POST /import/preview",
             "POST /import/apply", "POST /import/cancel",
@@ -337,10 +339,20 @@ class SecurityTest : WebTest() {
                 1, org.kena.core.DeviceId("phone"), org.kena.core.RefusalReason.UNREADABLE, hub.now, "{\"a\":\"$bad\"}", false,
             ),
         )
+        val phone = org.kena.core.DeviceId("phone")
+        hub.failedList.add(org.kena.hub.data.FailedEvent(1, phone, bad, hub.now, hub.now, 1, "{\"a\":\"$bad\"}", false))
+        hub.phoneList.add(org.kena.hub.data.Phone(phone, teacher, bad, hub.now, null, revoked = false, held = true))
+        hub.carriedList.add(
+            org.kena.hub.data.CarriedPhone(
+                phone, teacher,
+                listOf(org.kena.hub.data.CarriedRecords(org.kena.core.PersonId(bad), bad, 2, 0, hub.now, hub.now, mapOf(bad to 1))),
+                listOf(org.kena.hub.data.CarriedMatch(org.kena.core.CarriedKind.LEARNER, bad, bad, bad, null, false)),
+            ),
+        )
         val head = signedIn("head")
         val pages = listOf(
             "/", "/learners", "/learners/learner-001", "/groups", "/conflicts", "/problems", "/reviews", "/people",
-            "/registers", "/packs/attendance", "/packs/incidents", "/phones",
+            "/registers", "/packs/attendance", "/packs/incidents", "/phones", "/carried",
         )
         for (path in pages) {
             val answer = head.get(path)

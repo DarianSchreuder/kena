@@ -17,10 +17,12 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.discard
 import io.ktor.utils.io.readAvailable
 import java.io.ByteArrayOutputStream
+import java.sql.SQLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import org.kena.core.CarriedRequest
 import org.kena.core.KenaJson
 import org.kena.core.LAST_SEQUENCE_HEADER
 import org.kena.core.LearnerId
@@ -28,11 +30,14 @@ import org.kena.core.MAX_BODY_BYTES
 import org.kena.core.MAX_EVENTS_PER_UPLOAD
 import org.kena.core.PairRequest
 import org.kena.core.UploadRequest
+import org.kena.hub.data.Access
 import org.kena.hub.data.Caller
 import org.kena.hub.data.HubDataException
 import org.kena.hub.data.HubStore
 import org.kena.hub.data.PairOutcome
 import org.kena.hub.data.Photos
+import org.sqlite.SQLiteErrorCode
+import org.sqlite.SQLiteException
 
 private const val MAX_PHOTO_BYTES = 1024 * 1024
 
@@ -56,6 +61,23 @@ fun Route.phoneApi(store: HubStore) {
             if (request.events.size > MAX_EVENTS_PER_UPLOAD) return@guarded respond(HttpStatusCode.PayloadTooLarge)
             val result = io { store.upload(caller, request) }
             reply(KenaJson.encodeToString(result))
+        }
+    }
+    post("/v1/carried") {
+        call.guarded {
+            val caller = caller(store) ?: return@guarded
+            if (!caller.mayCarry) return@guarded respond(HttpStatusCode.Forbidden)
+            val request = readJson<CarriedRequest>() ?: return@guarded
+            if (request.events.size > MAX_EVENTS_PER_UPLOAD) return@guarded respond(HttpStatusCode.PayloadTooLarge)
+            val result = io { store.carry(caller, request) }
+            reply(KenaJson.encodeToString(result))
+        }
+    }
+    get("/v1/stored") {
+        call.guarded {
+            val caller = caller(store) ?: return@guarded
+            val stored = io { store.stored(caller) }
+            reply(KenaJson.encodeToString(stored))
         }
     }
     get("/v1/changes") {
@@ -95,7 +117,11 @@ fun Route.phoneApi(store: HubStore) {
 
 private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
-/** A failure gives a bare 500, so the phone keeps what it has. Only the type is logged: no learner data. */
+/**
+ * A failure is answered without details, so the phone keeps what it has. `503` means the hub itself is in trouble,
+ * such as a full disk, and says nothing about what was sent; `500` may be the fault of what was sent. Only the type
+ * is logged: no learner data.
+ */
 private suspend fun ApplicationCall.guarded(block: suspend ApplicationCall.() -> Unit) {
     try {
         block()
@@ -103,15 +129,28 @@ private suspend fun ApplicationCall.guarded(block: suspend ApplicationCall.() ->
         throw e
     } catch (e: Exception) {
         System.err.println("A phone request failed: ${e.javaClass.simpleName}")
-        respond(HttpStatusCode.InternalServerError)
+        respond(if (isHubTrouble(e)) HttpStatusCode.ServiceUnavailable else HttpStatusCode.InternalServerError)
+    } catch (e: OutOfMemoryError) {
+        System.err.println("A phone request failed: the hub is out of memory")
+        respond(HttpStatusCode.ServiceUnavailable)
     }
 }
+
+/** Database errors are the hub's own trouble, except the few that can come from what was written. */
+private fun isHubTrouble(e: Exception): Boolean = e is SQLException &&
+    (e as? SQLiteException)?.resultCode?.code?.and(0xFF) !in setOf(
+        SQLiteErrorCode.SQLITE_ERROR.code, SQLiteErrorCode.SQLITE_CONSTRAINT.code, SQLiteErrorCode.SQLITE_TOOBIG.code,
+        SQLiteErrorCode.SQLITE_MISMATCH.code, SQLiteErrorCode.SQLITE_RANGE.code,
+    )
 
 private suspend fun ApplicationCall.caller(store: HubStore): Caller? {
     val header = request.headers[HttpHeaders.Authorization].orEmpty()
     val token = header.removePrefix("Bearer ").takeIf { it != header && it.isNotBlank() }
-    return token?.let { io { store.authenticate(it) } }
-        ?: null.also { respond(HttpStatusCode.Unauthorized) }
+    return when (val access = token?.let { io { store.authenticate(it) } }) {
+        is Access.Granted -> access.caller
+        Access.Held -> null.also { respond(HttpStatusCode.Locked) }
+        Access.Denied, null -> null.also { respond(HttpStatusCode.Unauthorized) }
+    }
 }
 
 private suspend fun ApplicationCall.reply(json: String) = respondText(json, ContentType.Application.Json)

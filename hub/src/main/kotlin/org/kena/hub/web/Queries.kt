@@ -32,6 +32,7 @@ internal fun Context.checkAllCaptured(): CapturedCheck = checkCaptured(
     data.captured().map { it.item }, data.learners(), data.groups(), data.people(), data.codes(), data.zone,
     registerEvents = { data.registerEvents(it, it) },
     incidentEvents = { data.incidentEvents(it, it) },
+    unsettled = data.unsettledMarks(FIRST_DATE, LAST_DATE),
 )
 
 /** Each session's marks, submissions and corrections, so that one register can be worked out from only its own. */

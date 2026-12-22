@@ -72,6 +72,8 @@ private fun moveForward(database: Path, now: Long) {
                 Changes.RESTORE_SEQUENCE,
             )
             db.update("UPDATE pairing_code SET used = 1")
+            // A phone revoked after this backup was made is not revoked in it, so nobody gets in unconfirmed.
+            db.update("UPDATE device SET held = 1 WHERE revoked = 0 AND token_hash NOT LIKE 'none:%'")
         }
     }
 }

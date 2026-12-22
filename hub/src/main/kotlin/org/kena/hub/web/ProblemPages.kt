@@ -1,6 +1,7 @@
 package org.kena.hub.web
 
 import kotlinx.html.h2
+import kotlinx.html.p
 import kotlinx.html.pre
 import kotlinx.html.td
 import org.kena.core.Payload
@@ -51,6 +52,7 @@ internal val problemRoutes = listOf(
         val names = data.people().associate { it.id to it.name }
         val problems = data.problems().map { it to describe(it) }
         val refused = data.refusedUploads()
+        val failed = data.failedEvents()
         val phones = data.phones().associate { it.id to (names[it.person] ?: it.name) }
         session()
         Reply.Page("Problems") {
@@ -71,11 +73,36 @@ internal val problemRoutes = listOf(
                 td { pre { +it.json.take(MAX_JSON_SHOWN) } }
                 td { action("/refused/resolve", "Done", "id" to it.id.toString()) }
             }
+            h2 { +"Records the hub could not store" }
+            p("quiet") {
+                +"The hub failed on these although it was working. They are also still on the phone, and are tried again "
+                +"now and then. If one keeps failing, write it down by hand and report the kind of error. Done only hides it here."
+            }
+            listing(listOf("First tried", "Phone", "Tries", "Kind of error", "What the phone sent", "", ""), failed, "None.") {
+                cell(time(it.firstMillis))
+                cell(phones[it.device] ?: "Unknown phone")
+                cell(it.tries.toString())
+                cell(it.error)
+                td { pre { +it.json.take(MAX_JSON_SHOWN) } }
+                td { action("/failed/retry", "Try again", "id" to it.id.toString()) }
+                td { action("/failed/resolve", "Done", "id" to it.id.toString()) }
+            }
         }
     },
 
     post("/problems/resolve", Access.OFFICE) {
         data.resolveProblem(form["id"].toLongOrNull() ?: refuse("There is no such problem."), me())
+        redirect("/problems", "Marked as done.")
+    },
+
+    post("/failed/retry", Access.OFFICE) {
+        val id = form["id"].toLongOrNull() ?: refuse("There is no such record.")
+        val stored = data.retryFailed(id) > 0
+        redirect("/problems", if (stored) "Stored." else "It could not be stored this time either.")
+    },
+
+    post("/failed/resolve", Access.OFFICE) {
+        data.resolveFailed(form["id"].toLongOrNull() ?: refuse("There is no such record."), me())
         redirect("/problems", "Marked as done.")
     },
 

@@ -48,6 +48,7 @@ private val officeMenu = listOf(
 private val adminMenu = listOf(
     "/people" to "People and logins",
     "/phones" to "Phones",
+    "/carried" to "Lost hub",
     "/codes" to "Incident codes",
     "/import" to "Import learners",
     "/backup" to "Backup",

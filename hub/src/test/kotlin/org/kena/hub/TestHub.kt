@@ -22,7 +22,10 @@ import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.ss.usermodel.Workbook
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import org.kena.core.ChangesReply
+import org.kena.core.CarriedName
+import org.kena.core.CarriedRequest
 import org.kena.core.DeviceId
+import org.kena.core.ElsewhereRecords
 import org.kena.core.Event
 import org.kena.core.EventId
 import org.kena.core.KenaJson
@@ -33,9 +36,11 @@ import org.kena.core.MadeUpSchool
 import org.kena.core.PairReply
 import org.kena.core.PairRequest
 import org.kena.core.Payload
+import org.kena.core.Person
 import org.kena.core.PersonId
 import org.kena.core.PinnedTrustManager
 import org.kena.core.PreviousPairing
+import org.kena.core.StoredReply
 import org.kena.core.UploadReply
 import org.kena.core.UploadRequest
 import org.kena.hub.data.ColumnMapping
@@ -58,13 +63,17 @@ val TODAY: LocalDate = LocalDate.parse("2027-01-20")
 val ZONE: ZoneId = ZoneId.of("Africa/Johannesburg")
 
 /** A real store on a real database, with the made-up people and codes. */
-class TestHub(val folder: Path, val clock: TestClock = TestClock()) : AutoCloseable {
+class TestHub(
+    val folder: Path,
+    val clock: TestClock = TestClock(),
+    people: List<Person> = MadeUpSchool.people,
+) : AutoCloseable {
     val identity = HubIdentity.loadOrCreate(folder)
     var store = open()
 
     init {
         if (store.people().isEmpty()) {
-            MadeUpSchool.people.forEach(store::savePerson)
+            people.forEach(store::savePerson)
             MadeUpSchool.codes.forEach(store::saveCode)
             store.setHubAddress(ADDRESS)
         }
@@ -88,6 +97,13 @@ class TestHub(val folder: Path, val clock: TestClock = TestClock()) : AutoClosea
         DriverManager.getConnection("jdbc:sqlite:${folder.resolve("hub.db")}").use { db ->
             db.createStatement().use { s -> s.executeQuery(query).use { it.next(); read(it) } }
         }
+
+    /** Changes the database behind the hub's back, to break something. */
+    fun breakWith(statement: String) {
+        DriverManager.getConnection("jdbc:sqlite:${folder.resolve("hub.db")}").use { db ->
+            db.createStatement().use { it.executeUpdate(statement) }
+        }
+    }
 
     fun count(table: String): Int = sql("SELECT count(*) FROM $table") { it.getInt(1) }
 
@@ -158,13 +174,23 @@ class TestPhone(private val hub: TestHub, private val port: Int) {
 
     fun post(path: String, json: String) = send("POST", path, json.toRequestBody("application/json".toMediaType()))
 
-    fun tryPair(code: String, previous: PreviousPairing? = null, name: String = "Phone"): Answer {
-        val answer = post("/v1/pair", KenaJson.encodeToString(PairRequest(code, name, hub.clock.millis, previous)))
+    /** What the hub answered when this phone was paired. */
+    var carryOver = false
+
+    fun tryPair(
+        code: String,
+        previous: PreviousPairing? = null,
+        name: String = "Phone",
+        elsewhere: ElsewhereRecords? = null,
+    ): Answer {
+        val request = PairRequest(code, name, hub.clock.millis, previous, elsewhere)
+        val answer = post("/v1/pair", KenaJson.encodeToString(request))
         if (answer.code == 200) {
             val reply = KenaJson.decodeFromString<PairReply>(answer.text)
             token = reply.token
             device = reply.device
             person = reply.person
+            carryOver = reply.carryOver
         }
         return answer
     }
@@ -186,6 +212,19 @@ class TestPhone(private val hub: TestHub, private val port: Int) {
     }
 
     fun uploadRaw(vararg events: JsonObject) = upload(UploadRequest(hub.clock.millis, events.toList()))
+
+    fun carry(events: List<Event>, names: List<CarriedName>): UploadReply {
+        val request = CarriedRequest(hub.clock.millis, UploadRequest.of(0, events).events, names)
+        val answer = post("/v1/carried", KenaJson.encodeToString(request))
+        check(answer.code == 200) { "Handing over answered ${answer.code}" }
+        return KenaJson.decodeFromString(answer.text)
+    }
+
+    fun stored(): StoredReply {
+        val answer = send("GET", "/v1/stored")
+        check(answer.code == 200) { "Stored answered ${answer.code}" }
+        return KenaJson.decodeFromString(answer.text)
+    }
 
     fun changes(since: Long = 0): Pair<ChangesReply, Long> {
         val answer = send("GET", "/v1/changes?since=$since")

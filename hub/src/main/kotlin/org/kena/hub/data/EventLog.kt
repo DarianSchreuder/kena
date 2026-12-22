@@ -12,14 +12,17 @@ import org.kena.core.DeviceId
 import org.kena.core.Event
 import org.kena.core.EventId
 import org.kena.core.KenaJson
+import org.kena.core.Failure
 import org.kena.core.LearnerId
 import org.kena.core.MAX_EVENTS_PER_UPLOAD
+import org.kena.core.MarkKey
 import org.kena.core.Payload
 import org.kena.core.Person
 import org.kena.core.PersonId
 import org.kena.core.Received
 import org.kena.core.Refusal
 import org.kena.core.RefusalReason
+import org.kena.core.SequenceRange
 import org.kena.core.SessionKey
 import org.kena.core.TimedEvent
 import org.kena.core.UploadReply
@@ -48,15 +51,20 @@ internal class EventLog(
         require(request.events.size <= MAX_EVENTS_PER_UPLOAD) { "Too many events" }
         val stored = mutableListOf<EventId>()
         val refused = mutableListOf<Refusal>()
+        val failed = mutableListOf<Failure>()
         db.write {
             val offset = Clock.offset(now(), request.sentAtMillis)
-            val failed = mutableSetOf<String>()
+            val open = openFailures(device)
             request.events.forEachIndexed { index, raw ->
-                // A correction of an event that failed must wait with it, or it would be refused for good.
-                if (raw.text("replaces") in failed) {
-                    raw.text("id")?.let(failed::add)
-                    return@forEachIndexed
+                val id = raw.text("id")
+                fun fail(error: String) {
+                    // If even this cannot be written, the hub is in trouble and not the event: nothing is confirmed.
+                    db.savepoint { keepFailed(device, id, error, offset, raw) }
+                    id?.let(open::add)
+                    failed += Failure(index, id?.let(::EventId))
                 }
+                // A correction of an event that failed must wait with it, or it would be refused for good.
+                if (raw.text("replaces") in open) return@forEachIndexed fail(WAITS)
                 try {
                     when (val outcome = db.savepoint { take(index, raw, device, person, offset) }) {
                         is Outcome.Stored -> stored += outcome.id
@@ -65,16 +73,121 @@ internal class EventLog(
                             refused += outcome.refusal
                         }
                     }
+                    if (id != null && open.remove(id)) closeFailure(device, id)
                 } catch (e: Throwable) {
                     if (!concernsOneEvent(e)) throw e
-                    // In neither list, so the phone sends it again. Only the type is logged: no learner data.
+                    // Only the type is logged: no learner data.
                     System.err.println("An uploaded event could not be stored: ${e.javaClass.simpleName}")
-                    raw.text("id")?.let(failed::add)
+                    fail(e.javaClass.simpleName)
                 }
             }
         }
-        return UploadReply(stored, refused, now())
+        return UploadReply(stored, refused, now(), failed)
     }
+
+    /** IDs of this phone's events that the hub holds a copy of but could not store. */
+    private fun openFailures(device: DeviceId): MutableSet<String> = db.query(
+        "SELECT event_id FROM failed_event WHERE device_id = ? AND closed_millis IS NULL AND event_id IS NOT NULL",
+        device.value,
+    ) { it.getString(1) }.toMutableSet()
+
+    private fun keepFailed(device: DeviceId, id: String?, error: String, offset: Long, raw: JsonObject) {
+        db.update(
+            "INSERT INTO failed_event (device_id, event_id, error, offset_millis, first_millis, last_millis, json) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device_id, json) DO UPDATE SET " +
+                "error = excluded.error, last_millis = excluded.last_millis, tries = tries + 1, closed_millis = NULL",
+            device.value, id, error, offset, now(), now(), raw.toString(),
+        )
+    }
+
+    private fun closeFailure(device: DeviceId, id: String) {
+        db.update(
+            "UPDATE failed_event SET closed_millis = ? WHERE device_id = ? AND event_id = ? AND closed_millis IS NULL",
+            now(), device.value, id,
+        )
+    }
+
+    fun failedEvents(includeResolved: Boolean): List<FailedEvent> = db.query(
+        "SELECT id, device_id, error, first_millis, last_millis, tries, json, resolved_millis IS NOT NULL " +
+            "FROM failed_event WHERE closed_millis IS NULL AND (? OR resolved_millis IS NULL) ORDER BY id",
+        includeResolved,
+    ) {
+        FailedEvent(
+            it.getLong(1), DeviceId(it.getString(2)), it.getString(3), it.getLong(4), it.getLong(5), it.getInt(6),
+            it.getString(7), it.getBoolean(8),
+        )
+    }
+
+    fun resolveFailed(id: Long, by: PersonId) = resolve("failed_event", id, by)
+
+    /** The phone learns that its event is stored from [sequences] and by sending it once more. */
+    fun retryFailed(id: Long?): Int = db.write {
+        data class Row(val id: Long, val device: DeviceId, val offset: Long, val raw: JsonObject)
+        val rows = db.query(
+            "SELECT id, device_id, offset_millis, json FROM failed_event WHERE closed_millis IS NULL " +
+                "AND (id = ?1 OR ?1 IS NULL AND resolved_millis IS NULL) " +
+                "ORDER BY id",
+            id,
+        ) { Row(it.getLong(1), DeviceId(it.getString(2)), it.getLong(3), KenaJson.decodeFromString(it.getString(4))) }
+        rows.count { row ->
+            val event = row.raw.text("id")
+            fun failAgain(error: String) = db.savepoint { keepFailed(row.device, event, error, row.offset, row.raw) }
+            if (row.raw.text("replaces") in openFailures(row.device)) {
+                failAgain(WAITS)
+                return@count false
+            }
+            try {
+                val person = accounts.requirePerson(checkNotNull(personOf(row.device)))
+                val outcome = db.savepoint { take(0, row.raw, row.device, person, row.offset) }
+                if (outcome is Outcome.Refused) {
+                    db.savepoint { keepRefused(row.device, outcome.refusal.reason, row.raw) }
+                }
+                db.update("UPDATE failed_event SET closed_millis = ? WHERE id = ?", now(), row.id)
+                outcome is Outcome.Stored
+            } catch (e: Throwable) {
+                if (!concernsOneEvent(e)) throw e
+                failAgain(e.javaClass.simpleName)
+                false
+            }
+        }
+    }
+
+    private fun personOf(device: DeviceId): PersonId? =
+        db.first("SELECT person_id FROM device WHERE id = ?", device.value) { PersonId(it.getString(1)) }
+
+    fun unsettledMarks(from: LocalDate, to: LocalDate): Set<MarkKey> = db.query(
+        "SELECT json FROM refused_event WHERE resolved_millis IS NULL UNION ALL " +
+            "SELECT json FROM failed_event WHERE closed_millis IS NULL AND resolved_millis IS NULL",
+    ) { markIn(it.getString(1)) }.filterNotNullTo(mutableSetOf()).filterTo(mutableSetOf()) { it.session.date in from..to }
+
+    /** Reads only what is needed, because the rest of the event may be what is wrong with it. */
+    private fun markIn(json: String): MarkKey? = runCatching {
+        val payload = KenaJson.decodeFromString<JsonObject>(json).getValue("payload").jsonObject
+        val learner = payload.text("learner")?.takeIf { payload.text("type") == "attendance" } ?: return null
+        MarkKey(KenaJson.decodeFromJsonElement<SessionKey>(payload.getValue("session")), LearnerId(learner))
+    }.getOrNull()
+
+    /** Stores one event handed over from a lost hub. Null if it is stored, or else why not. */
+    fun takeCarried(event: Event, device: DeviceId, person: Person, offset: Long): String? {
+        val raw = KenaJson.encodeToJsonElement(event).jsonObject
+        return try {
+            when (val outcome = db.savepoint { take(0, raw, device, person, offset) }) {
+                is Outcome.Stored -> null
+                is Outcome.Refused -> "The hub's rules do not allow it (${outcome.refusal.reason.name})"
+            }
+        } catch (e: Throwable) {
+            if (!concernsOneEvent(e)) throw e
+            "The hub could not store it (${e.javaClass.simpleName})"
+        }
+    }
+
+    /** Consecutive numbers are given as one range, so the answer is short however many events there are. */
+    fun sequences(device: DeviceId): List<SequenceRange> = db.query(
+        "SELECT min(sequence), max(sequence) FROM (SELECT sequence, " +
+            "sequence - row_number() OVER (ORDER BY sequence) AS block FROM event WHERE device_id = ?) " +
+            "GROUP BY block ORDER BY 1",
+        device.value,
+    ) { SequenceRange(it.getLong(1), it.getLong(2)) }
 
     private fun concernsOneEvent(e: Throwable): Boolean = when (e) {
         is SQLiteException -> e.resultCode.code and 0xFF == SQLiteErrorCode.SQLITE_CONSTRAINT.code
@@ -82,10 +195,7 @@ internal class EventLog(
         else -> e is Exception || e is StackOverflowError
     }
 
-    private fun JsonObject.text(name: String): String? =
-        (get(name) as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
-
-    private fun keepRefused(device: DeviceId, reason: RefusalReason, raw: JsonObject) {
+    fun keepRefused(device: DeviceId, reason: RefusalReason, raw: JsonObject) {
         db.update(
             "INSERT INTO refused_event (device_id, reason, received_millis, json) VALUES (?, ?, ?, ?) " +
                 "ON CONFLICT (device_id, json) DO NOTHING",
@@ -119,7 +229,7 @@ internal class EventLog(
         return Outcome.Stored(event.id)
     }
 
-    private fun find(id: EventId): Event? =
+    fun find(id: EventId): Event? =
         db.first("SELECT json FROM event WHERE id = ?", id.value) { KenaJson.decodeFromString<Event>(it.getString(1)) }
 
     /** The search columns. Withdrawals and reviews take them from the event they are about. */
@@ -268,4 +378,12 @@ internal class EventLog(
             by.value, now(), id,
         )
     }
+
+    private companion object {
+        /** Not an error of its own: the event it corrects could not be stored. */
+        const val WAITS = "WaitsForOriginal"
+    }
 }
+
+internal fun JsonObject.text(name: String): String? =
+    (get(name) as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content

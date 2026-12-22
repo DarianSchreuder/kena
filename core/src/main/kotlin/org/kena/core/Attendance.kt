@@ -64,12 +64,25 @@ sealed interface DailyResult {
     /** Nothing may be captured yet. */
     data class NotReady(val why: Why) : DailyResult
 
-    enum class Why { REGISTER_NOT_SUBMITTED, CONFLICTING_MARKS, NOT_ON_REGISTER }
+    enum class Why {
+        REGISTER_NOT_SUBMITTED, CONFLICTING_MARKS, NOT_ON_REGISTER,
+
+        /** The hub received a mark for this learner that it could not store, so the register may be wrong. */
+        MARK_NOT_STORED,
+    }
 }
 
-/** Only the submitted morning roll call counts. A late arrival counts as present until the school confirms its rule. */
-fun Register.dailyResult(learner: LearnerId): DailyResult {
+/** One learner's mark in one register. */
+data class MarkKey(val session: SessionKey, val learner: LearnerId)
+
+/**
+ * Only the submitted morning roll call counts. A late arrival counts as present until the school confirms its rule.
+ * [unsettled] are marks the hub received but could not store: without this, a learner whose "present" could not be
+ * stored would come out as absent.
+ */
+fun Register.dailyResult(learner: LearnerId, unsettled: Set<MarkKey> = emptySet()): DailyResult {
     require(session.isRollCall) { "The daily status comes only from the morning roll call" }
+    if (MarkKey(session, learner) in unsettled) return DailyResult.NotReady(DailyResult.Why.MARK_NOT_STORED)
     if (!submitted) return DailyResult.NotReady(DailyResult.Why.REGISTER_NOT_SUBMITTED)
     val attendance = learners[learner] ?: return DailyResult.NotReady(DailyResult.Why.NOT_ON_REGISTER)
     if (attendance.conflict) return DailyResult.NotReady(DailyResult.Why.CONFLICTING_MARKS)

@@ -16,7 +16,10 @@ const val MAX_EVENTS_PER_UPLOAD = 500
 /** Bigger request bodies get `413`. */
 const val MAX_BODY_BYTES = 5 * 1024 * 1024
 
-/** On every `/v1/changes` reply: the highest sequence number the hub holds for this phone. */
+/**
+ * On every `/v1/changes` reply: the highest sequence number the hub holds for this phone. It cannot show a gap
+ * below that number, so phones use [StoredReply] to find what the hub is missing.
+ */
 const val LAST_SEQUENCE_HEADER = "X-Kena-Last-Sequence"
 
 /** How the hub announces itself on the local network (mDNS). */
@@ -36,15 +39,32 @@ data class PairRequest(
     val deviceName: String,
     val sentAtMillis: Long,
     val previous: PreviousPairing? = null,
+    val elsewhere: ElsewhereRecords? = null,
 )
 
 /** [unsent] is how many events on the phone the hub has not confirmed. */
 @Serializable
 data class PreviousPairing(val device: DeviceId, val person: PersonId, val unsent: Int)
 
-/** [token] is shown once. The hub keeps only its hash. A phone belongs to one person. */
+/**
+ * What a phone still holds that was made for another hub. [leaving] is how many unsent events were made for the
+ * hub it is paired with now, if that is not the hub it is asking.
+ */
 @Serializable
-data class PairReply(val device: DeviceId, val person: PersonId, val token: String, val hubTimeMillis: Long)
+data class ElsewhereRecords(val events: Int, val leaving: Int = 0)
+
+/**
+ * [token] is shown once. The hub keeps only its hash. A phone belongs to one person. With [carryOver], someone at
+ * the hub has allowed this phone to hand over what it recorded for a hub that is lost.
+ */
+@Serializable
+data class PairReply(
+    val device: DeviceId,
+    val person: PersonId,
+    val token: String,
+    val hubTimeMillis: Long,
+    val carryOver: Boolean = false,
+)
 
 /** Events stay as raw JSON here, so one the hub cannot read does not block the others. */
 @Serializable
@@ -63,12 +83,48 @@ enum class RefusalReason {
 @Serializable
 data class Refusal(val index: Int, val id: EventId?, val reason: RefusalReason)
 
+/** An event the hub fails on although it is working otherwise. The hub has kept a copy and shows it to the clerk. */
+@Serializable
+data class Failure(val index: Int, val id: EventId?)
+
 /**
  * [stored] includes events the hub already had. The phone keeps refused events and shows them to the
- * teacher. An event in neither list must be sent again.
+ * teacher. It keeps [failed] ones too, sets them aside and tries them again now and then. An event in no list
+ * must be sent again.
  */
 @Serializable
-data class UploadReply(val stored: List<EventId>, val refused: List<Refusal>, val hubTimeMillis: Long)
+data class UploadReply(
+    val stored: List<EventId>,
+    val refused: List<Refusal>,
+    val hubTimeMillis: Long,
+    val failed: List<Failure> = emptyList(),
+)
+
+/** Both ends included. */
+@Serializable
+data class SequenceRange(val first: Long, val last: Long)
+
+/**
+ * Exactly which of this phone's sequence numbers the hub holds, lowest first. A phone asks before it uploads, so
+ * that it notices what a restored hub has lost. [carried] is how many events from a lost hub this phone has
+ * handed over, or null if it may not do that.
+ */
+@Serializable
+data class StoredReply(val sequences: List<SequenceRange>, val hubTimeMillis: Long, val carried: Int? = null)
+
+@Serializable
+enum class CarriedKind { PERSON, LEARNER, REGISTER_CLASS, SUBJECT_GROUP }
+
+/** What an ID meant on the lost hub. [number] is the SA-SAMS number of a learner. */
+@Serializable
+data class CarriedName(val kind: CarriedKind, val id: String, val name: String, val number: String? = null)
+
+/**
+ * Events made for a hub that is lost, unchanged, with [names] for the IDs they mention. The answer is an
+ * [UploadReply]. Someone at the hub decides what happens to them next.
+ */
+@Serializable
+data class CarriedRequest(val sentAtMillis: Long, val events: List<JsonObject>, val names: List<CarriedName>)
 
 /** With [reset], the phone first clears its copies of these records. It never clears its own events. */
 @Serializable

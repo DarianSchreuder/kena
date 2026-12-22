@@ -6,6 +6,7 @@ import org.kena.core.DailyResult
 import org.kena.core.Group
 import org.kena.core.Learner
 import org.kena.core.LearnerId
+import org.kena.core.MarkKey
 import org.kena.core.Register
 import org.kena.core.SessionKey
 import org.kena.core.TimedEvent
@@ -30,13 +31,17 @@ data class NotReadyLine(val className: String, val learner: Learner?, val why: S
 /** [classes] holds only submitted registers, including those with nobody absent. */
 data class AttendancePack(val date: LocalDate, val classes: List<ClassAbsences>, val notReady: List<NotReadyLine>)
 
-/** What to type into SA-SAMS for one day. [events] must hold that date's events, as `registerEvents` gives them. */
+/**
+ * What to type into SA-SAMS for one day. [events] must hold that date's events, as `registerEvents` gives them, and
+ * [unsettled] the marks from `unsettledMarks`.
+ */
 fun buildAttendancePack(
     date: LocalDate,
     groups: Collection<Group>,
     learners: Collection<Learner>,
     events: Collection<TimedEvent>,
     captured: Set<String>,
+    unsettled: Set<MarkKey> = emptySet(),
 ): AttendancePack {
     val byId = learners.associateBy { it.id }
     val registers: List<Pair<Group, Register>> = registerClasses(groups, learners).mapNotNull { group ->
@@ -63,7 +68,7 @@ fun buildAttendancePack(
         if (unknown > 0) notReady += NotReadyLine(group.name, null, "$unknown on this register are not in the learner list")
         val lines = mutableListOf<AbsenceLine>()
         for (learner in everyone.mapNotNull(byId::get).sortedWith(bySurname)) {
-            when (val result = register.dailyResult(learner.id)) {
+            when (val result = register.dailyResult(learner.id, unsettled)) {
                 DailyResult.Present -> Unit
                 is DailyResult.Absent -> {
                     val key = CapturedKey.Absence(date, learner.id, group.id, result.excused, result.reason).encode()
@@ -92,5 +97,6 @@ private const val CONFLICT = "Teachers recorded different marks. Settle this und
 internal fun DailyResult.Why.words(): String = when (this) {
     DailyResult.Why.REGISTER_NOT_SUBMITTED -> "Register not submitted"
     DailyResult.Why.CONFLICTING_MARKS -> CONFLICT
+    DailyResult.Why.MARK_NOT_STORED -> "A mark for this learner could not be stored. Look under Problems first"
     DailyResult.Why.NOT_ON_REGISTER -> "Was not on the register when it was submitted"
 }

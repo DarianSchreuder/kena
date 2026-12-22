@@ -90,6 +90,9 @@ class BackupTest {
             assertEquals(drive, new.store.backupStatus().folder)
             withServer(new) { phone ->
                 val p = phone().also { it.token = token; it.device = device; it.person = teacher }
+                // Nobody gets in after a restore until someone at the hub has confirmed the phone.
+                assertEquals(423, p.send("GET", "/v1/changes?since=0").code)
+                new.store.confirmPhone(device)
                 // An upload before the download must not hide the event that was lost before it.
                 p.upload(events[2])
                 val (reset, held) = p.changes(cursor)

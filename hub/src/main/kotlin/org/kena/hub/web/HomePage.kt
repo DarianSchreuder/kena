@@ -38,6 +38,7 @@ private fun Context.officeAttention(): List<Attention> {
         count("/packs/fixes", checkAllCaptured().fixes.size, "lines to fix in SA-SAMS"),
         count("/problems", data.problems().size, "problems to look at"),
         count("/problems", data.refusedUploads().size, "refused uploads"),
+        count("/problems", data.failedEvents().size, "records the hub could not store"),
         count(
             "/reviews",
             if (user?.isReviewer == true) incidents().count { it.state == IncidentState.WAITING_FOR_PRINCIPAL } else 0,
@@ -46,11 +47,21 @@ private fun Context.officeAttention(): List<Attention> {
     )
 }
 
+private fun Context.adminAttention(): List<Attention> {
+    val held = data.phones().count { it.held && !it.revoked }
+    val carried = data.carriedRecords().sumOf { phone -> phone.records.sumOf { it.total - it.accepted } }
+    return listOfNotNull(
+        backupWarning()?.let { Attention("/backup", it) },
+        Attention("/phones", "$held phones wait to be confirmed, because this hub was restored").takeIf { held > 0 },
+        Attention("/carried", "$carried records from a lost hub wait for a decision").takeIf { carried > 0 },
+    )
+}
+
 internal val homeRoutes = listOf(
     get("/", Access.HOME) {
         val user = checkNotNull(user)
         val items = (if (user.isOffice) officeAttention() else emptyList()) +
-            listOfNotNull(backupWarning()?.takeIf { user.isAdmin }?.let { Attention("/backup", it) })
+            (if (user.isAdmin) adminAttention() else emptyList())
         Reply.Page("Home") {
             if (user.person == null) warning(NO_PERSON)
             if (items.isEmpty()) {

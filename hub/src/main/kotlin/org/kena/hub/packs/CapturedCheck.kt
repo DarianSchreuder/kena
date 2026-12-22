@@ -8,6 +8,7 @@ import org.kena.core.Group
 import org.kena.core.IncidentCode
 import org.kena.core.IncidentState
 import org.kena.core.Learner
+import org.kena.core.MarkKey
 import org.kena.core.Person
 import org.kena.core.Register
 import org.kena.core.SessionKey
@@ -43,6 +44,7 @@ fun checkCaptured(
     zone: ZoneId,
     registerEvents: (LocalDate) -> Collection<TimedEvent>,
     incidentEvents: (LocalDate) -> Collection<TimedEvent>,
+    unsettled: Set<MarkKey> = emptySet(),
 ): CapturedCheck {
     val byLearner = learners.associateBy { it.id }
     val byGroup = groups.associateBy { it.id }
@@ -66,7 +68,7 @@ fun checkCaptured(
                 }
                 val was = absenceWords(key.excused, key.reason)
                 fun fix(now: String) = fixes.add(FixLine(item, key, learner, className, was, now))
-                when (val result = register.dailyResult(key.learner)) {
+                when (val result = register.dailyResult(key.learner, unsettled)) {
                     DailyResult.Present -> fix("Present. Remove the absence")
                     is DailyResult.Absent ->
                         if (result.excused != key.excused || result.reason.orNull() != key.reason) {

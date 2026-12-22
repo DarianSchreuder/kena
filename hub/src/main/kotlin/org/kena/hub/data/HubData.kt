@@ -3,6 +3,7 @@ package org.kena.hub.data
 import java.nio.file.Path
 import java.time.LocalDate
 import java.time.ZoneId
+import org.kena.core.CarriedKind
 import org.kena.core.DeviceId
 import org.kena.core.Event
 import org.kena.core.EventId
@@ -12,6 +13,7 @@ import org.kena.core.IncidentCode
 import org.kena.core.Learner
 import org.kena.core.LearnerId
 import org.kena.core.LinkedCard
+import org.kena.core.MarkKey
 import org.kena.core.PairingInvite
 import org.kena.core.Payload
 import org.kena.core.Person
@@ -93,6 +95,19 @@ interface HubData {
     fun refusedUploads(includeResolved: Boolean = false): List<RefusedUpload>
     fun resolveRefused(id: Long, by: PersonId)
 
+    /** Events the hub could not store although it was working, oldest first. */
+    fun failedEvents(includeResolved: Boolean = false): List<FailedEvent>
+    fun resolveFailed(id: Long, by: PersonId)
+
+    /** Tries one again, or all with null. Returns how many are now stored. */
+    fun retryFailed(id: Long? = null): Int
+
+    /**
+     * Marks for sessions in the range that the hub received but could not store or refused, and that nobody has
+     * dealt with yet. Those learners' registers cannot be relied on.
+     */
+    fun unsettledMarks(from: LocalDate, to: LocalDate): Set<MarkKey>
+
     // --- What the clerk has already typed into SA-SAMS ---
     fun captured(): List<CapturedItem>
 
@@ -103,12 +118,30 @@ interface HubData {
     // --- Phones ---
     /** Phones only, not the hub's own devices. */
     fun phones(): List<Phone>
-    fun invite(person: PersonId): PairingInvite
+
+    /** [carryOver] lets the phone hand over what it recorded for a hub that is lost. See [carriedRecords]. */
+    fun invite(person: PersonId, carryOver: Boolean = false): PairingInvite
 
     /** Address phones should use, such as `https://192.168.1.10:8443`. Null uses a guess from the PC's own addresses. */
     fun setHubAddress(url: String?)
     fun hubAddresses(): List<String>
     fun revokePhone(device: DeviceId)
+
+    /** Lets a phone in again after a restore. */
+    fun confirmPhone(device: DeviceId)
+
+    // --- Records from a lost hub ---
+    /** What phones handed over. None of it counts until accepted. */
+    fun carriedRecords(): List<CarriedPhone>
+
+    /** Says what an ID of the lost hub is here. Null takes the choice back. Throws if [newId] is not on the hub. */
+    fun matchCarried(device: DeviceId, kind: CarriedKind, oldId: String, choice: CarriedChoice?)
+
+    /**
+     * Records what the phone's own person made on the lost hub, as that person, and returns how many. Records that
+     * name someone or something without a match stay behind, each with the reason.
+     */
+    fun acceptCarried(device: DeviceId, oldPerson: PersonId, by: String): Int
 
     // --- Learner import from Excel ---
     /** Column headings and a guess at what each means. Throws [HubDataException] if the file cannot be read. */
@@ -141,7 +174,63 @@ data class Phone(
     val pairedAtMillis: Long,
     val lastSeenMillis: Long?,
     val revoked: Boolean,
+    /** The hub was restored and nobody has confirmed this phone since. */
+    val held: Boolean = false,
+    /** How many records for another hub the phone said it holds when it was paired. */
+    val elsewhere: Int = 0,
+    val mayCarry: Boolean = false,
 )
+
+/** [json] is untrusted text from a phone. [error] is only the kind of error. */
+data class FailedEvent(
+    val id: Long,
+    val device: DeviceId,
+    val error: String,
+    val firstMillis: Long,
+    val lastMillis: Long,
+    val tries: Int,
+    val json: String,
+    val resolved: Boolean,
+)
+
+/** What one phone handed over. [person] is whom it belongs to here, and the only one its records can go to. */
+data class CarriedPhone(
+    val device: DeviceId,
+    val person: PersonId,
+    val records: List<CarriedRecords>,
+    val names: List<CarriedMatch>,
+)
+
+/** What one person recorded on the phone for a lost hub. [oldName] is what the phone says that person is called. */
+data class CarriedRecords(
+    val oldPerson: PersonId,
+    val oldName: String,
+    val total: Int,
+    val accepted: Int,
+    /** When they were made, by the phone's idea of hub time. */
+    val firstMillis: Long,
+    val lastMillis: Long,
+    /** Why records that somebody tried to accept stayed behind, with how many. */
+    val notes: Map<String, Int>,
+)
+
+/** A learner or group of the lost hub. A null [newId] means nobody knows what it is here. */
+data class CarriedMatch(
+    val kind: CarriedKind,
+    val oldId: String,
+    val name: String,
+    val number: String?,
+    val newId: String?,
+    /** Chosen by a person, and not found by the hub itself. */
+    val chosen: Boolean,
+)
+
+sealed interface CarriedChoice {
+    data class Is(val newId: String) : CarriedChoice
+
+    /** It is not on this hub. The records are kept under the old ID and listed as problems. */
+    data object NotHere : CarriedChoice
+}
 
 enum class ProblemKind { CARD_TAKEN, UNKNOWN_CARD, UNKNOWN_LEARNER, UNKNOWN_GROUP, UNKNOWN_CODE, GROUP_NOT_ALLOWED, TIME_UNCERTAIN }
 

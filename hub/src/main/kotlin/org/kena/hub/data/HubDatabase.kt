@@ -6,7 +6,7 @@ import java.sql.DriverManager
 
 /** Opens the hub's SQLite file and brings it up to the newest version. */
 object HubDatabase {
-    private val migrations = listOf("001_initial.sql", "002_pages_and_photos.sql")
+    private val migrations = listOf("001_initial.sql", "002_pages_and_photos.sql", "003_recovery.sql")
 
     fun open(file: Path): Connection {
         val connection = DriverManager.getConnection("jdbc:sqlite:$file")

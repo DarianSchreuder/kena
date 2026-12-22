@@ -30,7 +30,9 @@ private const val INCIDENT_DAYS = 6L
 private fun Context.captured(): Set<String> = data.captured().mapTo(mutableSetOf()) { it.item }
 
 private fun Context.attendancePack(date: LocalDate): AttendancePack =
-    buildAttendancePack(date, data.groups(), data.learners(), data.registerEvents(date, date), captured())
+    buildAttendancePack(
+        date, data.groups(), data.learners(), data.registerEvents(date, date), captured(), data.unsettledMarks(date, date),
+    )
 
 private fun Context.incidentRange(): Pair<LocalDate, LocalDate> {
     val to = date(query("to"))

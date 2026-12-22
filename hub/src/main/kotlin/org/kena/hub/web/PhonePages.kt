@@ -27,7 +27,33 @@ internal val phoneRoutes = listOf(
                     "person", "Whose phone is it?",
                     people.filter { it.active }.sortedBy { it.name }.map { it.id.value to "${it.name} (${it.role.words()})" },
                 )
+                checkbox("carry", "The hub it was used with is lost: take over its records", checked = false)
                 button { +"Show pairing code" }
+            }
+            p("quiet") {
+                +"Tick the box only if that hub is gone and there is no backup to restore, and only for the person who "
+                +"used the phone. The records wait under "
+                a(href = "/carried") { +"Lost hub" }
+                +" until you accept them."
+            }
+
+            val held = phones.filter { it.held && !it.revoked }
+            if (held.isNotEmpty()) {
+                h2 { +"Confirm after the restore" }
+                warning(
+                    "This hub was restored from a backup, so it does not know which phones were revoked after that " +
+                        "backup was made. Confirm only phones you know are still with their owner. Revoke every phone " +
+                        "that was lost, stolen or handed in. Until then each phone keeps its records and waits.",
+                )
+                p("quiet") { +"Also check People and logins: changes made after the backup are gone as well." }
+                listing(listOf("Person", "Phone", "Paired", "Last seen before the restore", "", ""), held) { phone ->
+                    cell(names[phone.person] ?: "Unknown person")
+                    cell(phone.name)
+                    cell(time(phone.pairedAtMillis))
+                    cell(phone.lastSeenMillis?.let(::time) ?: "Never")
+                    td { action("/phones/confirm", "Confirm", "device" to phone.id.value) }
+                    td { action("/phones/revoke", "Revoke", "device" to phone.id.value) }
+                }
             }
 
             h2 { +"Paired phones" }
@@ -36,7 +62,15 @@ internal val phoneRoutes = listOf(
                 cell(phone.name)
                 cell(time(phone.pairedAtMillis))
                 cell(phone.lastSeenMillis?.let(::time) ?: "Never")
-                cell(if (phone.revoked) "Revoked" else "In use")
+                cell(
+                    when {
+                        phone.revoked -> "Revoked"
+                        phone.held -> "Waiting to be confirmed"
+                        phone.elsewhere > 0 && !phone.mayCarry ->
+                            "In use. Holds ${phone.elsewhere} records made for another hub"
+                        else -> "In use"
+                    },
+                )
                 td { if (!phone.revoked) action("/phones/revoke", "Revoke", "device" to phone.id.value) }
             }
 
@@ -52,7 +86,7 @@ internal val phoneRoutes = listOf(
 
     post("/phones/invite", Access.ADMIN) {
         val person = data.people().firstOrNull { it.id.value == form["person"] && it.active } ?: refuse("Choose a person.")
-        val invite = data.invite(person.id)
+        val invite = data.invite(person.id, carryOver = form["carry"] == "yes")
         Reply.Page("Pair ${person.name}'s phone") {
             p { +"Open Kena on the phone and scan this code. It works once, for 10 minutes." }
             div("invite") { qrCode(KenaJson.encodeToString(invite)) }
@@ -71,6 +105,13 @@ internal val phoneRoutes = listOf(
         if (data.phones().none { it.id == device }) refuse("There is no such phone.")
         data.revokePhone(device)
         redirect("/phones", "Revoked. The phone can no longer send or receive.")
+    },
+
+    post("/phones/confirm", Access.ADMIN) {
+        val device = DeviceId(form["device"])
+        if (data.phones().none { it.id == device && !it.revoked }) refuse("There is no such phone.")
+        data.confirmPhone(device)
+        redirect("/phones", "Confirmed. The phone carries on by itself.")
     },
 
     post("/phones/address", Access.ADMIN) {

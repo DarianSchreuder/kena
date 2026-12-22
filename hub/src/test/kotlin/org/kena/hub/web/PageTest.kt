@@ -27,6 +27,10 @@ import org.kena.core.PersonId
 import org.kena.core.QrCard
 import org.kena.core.SessionKey
 import org.kena.core.buildRegister
+import org.kena.hub.data.CarriedChoice
+import org.kena.hub.data.CarriedMatch
+import org.kena.hub.data.CarriedPhone
+import org.kena.hub.data.CarriedRecords
 import org.kena.hub.data.Phone
 
 private val DATE = LocalDate.parse("2027-01-20")
@@ -156,6 +160,64 @@ class PageTest : WebTest() {
         hub.phoneList.add(Phone(DeviceId("phone-1"), teacher, "Made-up phone", hub.now, null, false))
         admin.post("/phones/revoke", "device" to "phone-1")
         assertTrue(hub.phones().single().revoked)
+    }
+
+    @Test
+    fun `phones held after a restore are confirmed one by one`() {
+        val admin = signedIn("admin")
+        fun phone(id: String, person: org.kena.core.PersonId, held: Boolean, elsewhere: Int = 0) =
+            hub.phoneList.add(Phone(DeviceId(id), person, "Phone $id", hub.now, null, false, held, elsewhere))
+        phone("p1", teacher, held = true)
+        phone("p2", other, held = true)
+        assertTrue("2 phones wait to be confirmed" in admin.get("/").text)
+        assertTrue("Confirm after the restore" in admin.get("/phones").text)
+        assertEquals(303, admin.post("/phones/confirm", "device" to "p1").code)
+        assertEquals(listOf("p2"), hub.phones().filter { it.held }.map { it.id.value })
+        assertEquals(400, admin.post("/phones/confirm", "device" to "nobody").code)
+
+        hub.phoneList.clear()
+        phone("p3", teacher, held = false, elsewhere = 9)
+        val page = admin.get("/phones").text
+        assertFalse("Confirm after the restore" in page)
+        assertTrue("Holds 9 records made for another hub" in page)
+    }
+
+    @Test
+    fun `taking over records from a lost hub has to be asked for, and another name has to be confirmed`() {
+        val admin = signedIn("admin")
+        admin.refresh("/phones")
+        admin.post("/phones/invite", "person" to teacher.value)
+        admin.post("/phones/invite", "person" to teacher.value, "carry" to "yes")
+        assertEquals(listOf(teacher to false, teacher to true), hub.invites)
+
+        val name = MadeUpSchool.teachers[0].name
+        val device = DeviceId("p1")
+        fun records(person: String, called: String) =
+            CarriedRecords(org.kena.core.PersonId(person), called, 5, 1, hub.now, hub.now, mapOf("Some reason" to 4))
+        hub.carriedList.add(
+            CarriedPhone(
+                device, teacher, listOf(records("old-1", name), records("old-2", "Someone Else")),
+                listOf(CarriedMatch(org.kena.core.CarriedKind.LEARNER, "l-9", "Acacia, Moss", "TEST9", null, false)),
+            ),
+        )
+        assertTrue("8 records from a lost hub wait" in admin.get("/").text)
+        val page = admin.get("/carried").page
+        assertTrue("4 left behind: Some reason" in page.text())
+        assertTrue("Acacia, Moss (TEST9)" in page.text())
+        assertEquals(1, page.select(".warning:contains(Someone Else)").size)
+
+        assertEquals(303, admin.post("/carried/accept", "device" to "p1", "person" to "old-1").code)
+        assertEquals(400, admin.post("/carried/accept", "device" to "p1", "person" to "old-2").code)
+        assertEquals(1, hub.accepted.size)
+        assertEquals(303, admin.post("/carried/accept", "device" to "p1", "person" to "old-2", "same" to "yes").code)
+        assertEquals(org.kena.core.PersonId("old-2") to "admin", hub.accepted.last().let { it.second to it.third })
+
+        for (choice in listOf("learner-001", "not-here", "")) {
+            admin.post("/carried/match", "device" to "p1", "kind" to "LEARNER", "old" to "l-9", "new" to choice)
+        }
+        assertEquals(
+            listOf("l-9" to CarriedChoice.Is("learner-001"), "l-9" to CarriedChoice.NotHere, "l-9" to null), hub.matched,
+        )
     }
 
     @Test
@@ -365,6 +427,14 @@ class PageTest : WebTest() {
         head.refresh("/problems")
         head.post("/refused/resolve", "id" to "7")
         assertTrue(hub.refusedUploads().isEmpty())
+
+        hub.failedList.add(org.kena.hub.data.FailedEvent(8, DeviceId("p"), "MadeUpError", hub.now, hub.now, 3, "{}", false))
+        assertTrue("1 records the hub could not store" in head.get("/").text)
+        assertTrue("MadeUpError" in head.get("/problems").text)
+        head.post("/failed/retry", "id" to "8")
+        assertEquals(listOf<Long?>(8), hub.retried)
+        head.post("/failed/resolve", "id" to "8")
+        assertTrue(hub.failedEvents().isEmpty())
 
         assertTrue("has not been set up" in head.get("/backup").text)
         head.post("/backup/setup", "folder" to "relative", "passphrase" to PASSWORD, "again" to PASSWORD)

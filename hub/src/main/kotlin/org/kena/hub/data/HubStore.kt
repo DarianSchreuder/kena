@@ -7,6 +7,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.io.path.createDirectories
 import org.kena.core.CertificatePin
+import org.kena.core.CarriedKind
+import org.kena.core.CarriedRequest
 import org.kena.core.DeviceId
 import org.kena.core.Event
 import org.kena.core.EventId
@@ -19,6 +21,7 @@ import org.kena.core.Payload
 import org.kena.core.Person
 import org.kena.core.PersonId
 import org.kena.core.QrCard
+import org.kena.core.StoredReply
 import org.kena.core.UploadReply
 import org.kena.core.UploadRequest
 import org.kena.hub.backup.Backups
@@ -41,6 +44,7 @@ class HubStore(
     private val accounts = Accounts(db, Passwords(keyIterations, random))
     private val records = Records(db)
     private val events = EventLog(db, accounts, records, Effects(db, records), zone, ::now)
+    private val carried = Carried(db, accounts, records, events, ::now)
     private val devices = Devices(db, accounts, pin, port, random, ::now)
     private val changes = Changes(db, accounts, records, events, ::now)
     private val imports = LearnerImport(db, records)
@@ -52,8 +56,14 @@ class HubStore(
 
     // --- The phone API ---
     fun pair(request: PairRequest): PairOutcome = devices.pair(request)
-    fun authenticate(token: String): Caller? = devices.authenticate(token)
+    fun authenticate(token: String): Access = devices.authenticate(token)
     fun upload(caller: Caller, request: UploadRequest): UploadReply = events.upload(caller.device, caller.person, request)
+    fun carry(caller: Caller, request: CarriedRequest): UploadReply = carried.receive(caller.device, request)
+
+    /** What the hub holds from this phone. See "Before uploading" in the sync protocol. */
+    fun stored(caller: Caller): StoredReply = db.read {
+        StoredReply(events.sequences(caller.device), now(), if (caller.mayCarry) carried.count(caller.device) else null)
+    }
     fun changes(device: DeviceId, since: Long): ChangesPage = changes.page(device, since)
     fun hasLearner(learner: LearnerId): Boolean = records.learnerExists(learner)
 
@@ -100,6 +110,13 @@ class HubStore(
         events.resolveRefused(id, by)
     }
 
+    override fun failedEvents(includeResolved: Boolean) = events.failedEvents(includeResolved)
+    override fun resolveFailed(id: Long, by: PersonId) {
+        events.resolveFailed(id, by)
+    }
+    override fun retryFailed(id: Long?) = events.retryFailed(id)
+    override fun unsettledMarks(from: LocalDate, to: LocalDate) = events.unsettledMarks(from, to)
+
     override fun captured() = records.captured()
     override fun addCaptured(item: String, by: PersonId) {
         accounts.requirePerson(by)
@@ -110,12 +127,20 @@ class HubStore(
     }
 
     override fun phones() = devices.phones()
-    override fun invite(person: PersonId) = devices.invite(person)
+    override fun invite(person: PersonId, carryOver: Boolean) = devices.invite(person, carryOver)
     override fun setHubAddress(url: String?) = devices.setAddress(url)
     override fun hubAddresses() = devices.addresses()
     override fun revokePhone(device: DeviceId) {
         devices.revoke(device)
     }
+    override fun confirmPhone(device: DeviceId) {
+        devices.confirm(device)
+    }
+
+    override fun carriedRecords() = carried.phones()
+    override fun matchCarried(device: DeviceId, kind: CarriedKind, oldId: String, choice: CarriedChoice?) =
+        carried.match(device, kind, oldId, choice)
+    override fun acceptCarried(device: DeviceId, oldPerson: PersonId, by: String) = carried.accept(device, oldPerson, by)
 
     override fun readSpreadsheet(file: ByteArray) = Spreadsheet.summarise(file)
     override fun previewImport(file: ByteArray, columns: ColumnMapping) = imports.preview(file, columns)
