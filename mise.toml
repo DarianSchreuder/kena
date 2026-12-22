@@ -1,0 +1,6 @@
+[tools]
+java = "temurin-21.0.13.1+2.0.LTS"
+gradle = "9.9.4"
+
+[env]
+ANDROID_HOME = "{{env.HOME}}/Android/Sdk"

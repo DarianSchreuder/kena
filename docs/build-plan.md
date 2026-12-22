@@ -1,6 +1,6 @@
 # Kena Phase 1 build plan
 
-Status: draft for review, 22 December 2026. No code yet. Product scope and SA-SAMS research are in [plan.html](plan.html).
+Status: M0 done, 22 December 2026. M1 is next. Product scope and SA-SAMS research are in [plan.html](plan.html).
 
 ## 1. Goal
 
@@ -19,14 +19,14 @@ One working loop for the whole school:
 | Part | Choice | Reason |
 |---|---|---|
 | Language | Kotlin for app and hub | One `core` module holds the rules both sides must agree on |
-| App | Compose, Room 2.8, SQLCipher, CameraX, ML Kit (bundled model), WorkManager | Bundled ML Kit works without a first-use download. Room 2 rather than Room 3, because SQLCipher plugs into Room 2's open-helper API; confirm in M0 |
+| App | Compose, Room 2.8, SQLCipher, CameraX, ML Kit (bundled model), WorkManager | Bundled ML Kit works without a first-use download. Room 2 rather than Room 3, because SQLCipher plugs into Room 2's open-helper API (confirmed in M0) |
 | Android versions | minSdk 26, targetSdk 37 | Covers Android 8 and later. Target 37 needs the `ACCESS_LOCAL_NETWORK` runtime permission, requested during pairing |
 | Hub | Ktor server and SQLite, on JDK 21 | Small, no database server to install |
 | Hub screens | Web pages served by the hub, opened in the PC's browser | No separate desktop interface to build |
 | Excel | Apache POI, hub only | Keeps a heavy library out of the app |
 | Hub install | Windows installer made with `jpackage`, with Java bundled, running as a service | The school installs nothing else |
 
-Stable versions found on 22 December 2026: Kotlin 2.5.0, AGP 9.5.3 (needs Gradle 9.6+), Ktor 3.6.3, Room 2.8.5, SQLCipher 4.22.0, CameraX 1.7.0, WorkManager 2.12.0, Compose BOM 2026.12.00, ML Kit barcode 17.3.0, POI 6.0.1, sqlite-jdbc 3.55.0.0. M0 checks that they work together, then pins them in `gradle/libs.versions.toml`.
+Stable versions found on 22 December 2026: Kotlin 2.5.0, AGP 9.5.3 (needs Gradle 9.6+), Ktor 3.6.3, Room 2.8.5, SQLCipher 4.22.0, CameraX 1.7.0, WorkManager 2.12.0, Compose BOM 2026.12.00, ML Kit barcode 17.3.0, POI 6.0.1, sqlite-jdbc 3.55.0.0. M0 confirmed that the ones used so far work together; they are pinned in `gradle/libs.versions.toml`. CameraX, ML Kit, WorkManager, POI and sqlite-jdbc are added when first needed. Compose 1.13 must be compiled against SDK 37.1, while targetSdk stays 37.
 
 ## 3. Repository layout
 

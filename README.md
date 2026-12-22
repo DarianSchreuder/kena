@@ -2,7 +2,7 @@
 
 *Kena* (Sesotho: "enter / come in") is a planned Android app for South African high schools. It records learner **attendance** and **discipline** by scanning learner cards, then prepares the data for capture into **SA-SAMS**.
 
-> Status: **planning**. No code yet.
+> Status: **early development**. The foundation works; there are no usable features yet.
 
 ## Planned features
 - **Scanning:** learner cards are scanned with the phone camera (QR), a USB or Bluetooth keyboard-emulation reader (125 kHz RFID), or the phone's built-in NFC.
@@ -14,3 +14,16 @@
 ## Documents
 - [Project plan](docs/plan.html): context, card and reader options, architecture, SA-SAMS research, roadmap, cost estimate and testing. Open it in a browser.
 - [Phase 1 build plan](docs/build-plan.md): technical choices, data rules, sync, milestones and tests for the MVP.
+
+## Development
+Needs [mise](https://mise.jdx.dev) for Java and Gradle, and the Android SDK in `~/Android/Sdk` (platform 37.1, build-tools 37.0.0).
+
+```sh
+mise install
+mise exec -- ./gradlew build                  # build, unit tests and lint
+mise exec -- ./gradlew :hub:run               # start the hub; prints its certificate fingerprint
+mise exec -- ./gradlew :app:connectedDebugAndroidTest \
+    -PhubUrl=https://10.0.2.2:8443 -PhubPin=<fingerprint>   # needs an emulator and a running hub
+```
+
+Use made-up data only. Never commit real learner data.
