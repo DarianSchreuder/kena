@@ -9,6 +9,7 @@ import org.kena.core.IncidentCode
 import org.kena.core.IncidentState
 import org.kena.core.Learner
 import org.kena.core.Person
+import org.kena.core.Register
 import org.kena.core.SessionKey
 import org.kena.core.TimedEvent
 import org.kena.core.buildRegister
@@ -47,6 +48,7 @@ fun checkCaptured(
     val byGroup = groups.associateBy { it.id }
     val classes = classNames(groups)
     val registerCache = mutableMapOf<LocalDate, Collection<TimedEvent>>()
+    val registers = mutableMapOf<SessionKey, Register>() // Many lines share a register.
     val incidentCache = mutableMapOf<LocalDate, IncidentHistory>()
     val fixes = mutableListOf<FixLine>()
     val unchecked = mutableListOf<UncheckedLine>()
@@ -58,8 +60,10 @@ fun checkCaptured(
             is CapturedKey.Absence -> {
                 val group = byGroup[key.group]
                 val className = group?.name ?: classes[key.learner].orEmpty()
-                val events = registerCache.getOrPut(key.date) { registerEvents(key.date) }
-                val register = buildRegister(SessionKey(key.group, key.date), group?.members.orEmpty(), events)
+                val register = registers.getOrPut(SessionKey(key.group, key.date)) {
+                    val events = registerCache.getOrPut(key.date) { registerEvents(key.date) }
+                    buildRegister(SessionKey(key.group, key.date), group?.members.orEmpty(), events)
+                }
                 val was = absenceWords(key.excused, key.reason)
                 fun fix(now: String) = fixes.add(FixLine(item, key, learner, className, was, now))
                 when (val result = register.dailyResult(key.learner)) {

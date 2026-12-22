@@ -8,7 +8,7 @@ import kotlinx.html.button
 import kotlinx.html.h2
 import kotlinx.html.p
 
-private const val MIN_PASSPHRASE_LENGTH = 8
+private const val MIN_PASSPHRASE_LENGTH = 12
 
 internal val backupRoutes = listOf(
     get("/backup", Access.ADMIN) {
