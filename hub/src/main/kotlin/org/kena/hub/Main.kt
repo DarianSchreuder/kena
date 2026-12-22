@@ -7,8 +7,10 @@ import org.kena.hub.backup.NightlyBackup
 import org.kena.hub.backup.restore
 import org.kena.hub.data.HubDataException
 import org.kena.hub.data.HubStore
+import org.kena.hub.web.webServer
 
 const val DEFAULT_PORT = 8443
+const val DEFAULT_WEB_PORT = 8080
 
 /** With no arguments, runs the hub. `restore <file> <folder>` puts a backup into an empty folder. */
 fun main(args: Array<String>) {
@@ -30,21 +32,26 @@ private fun run() {
     println("Certificate fingerprint: ${identity.pin}")
     val store = HubStore(directory, identity.pin, port)
     val server = hubServer(identity, port, host, store)
+    val webPort = System.getenv("KENA_HUB_WEB_PORT")?.toInt() ?: DEFAULT_WEB_PORT
+    val pages = webServer(store, webPort)
     val announcer = HubAnnouncer(port)
     val backup = NightlyBackup(store)
     Runtime.getRuntime().addShutdownHook(
         Thread {
             announcer.close()
+            pages.stop(500, 3000)
             server.stop(1000, 5000)
             backup.close()
             store.close()
         },
     )
     server.start()
+    // The pages for the hub PC have their own listener, which the network cannot reach.
+    pages.start()
+    println("Hub pages, on this PC only: http://localhost:$webPort")
     // A hub that only listens to its own PC has nothing to announce.
     if (host != "127.0.0.1") announcer.start()
     backup.start()
-    // The web pages for the hub PC start here, on their own listener: they need only `store` as HubData.
     Thread.currentThread().join()
 }
 

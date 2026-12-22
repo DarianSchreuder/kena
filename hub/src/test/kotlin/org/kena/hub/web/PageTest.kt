@@ -32,7 +32,7 @@ import org.kena.hub.data.Phone
 private val DATE = LocalDate.parse("2027-01-20")
 
 /** Reads a QR code back from the drawing in the page. */
-private fun decode(svg: Element): String {
+internal fun decode(svg: Element): String {
     val size = svg.attr("viewBox").split(' ')[2].toInt()
     val scale = 4
     val pixels = IntArray(size * scale * size * scale) { 0xFFFFFF }
