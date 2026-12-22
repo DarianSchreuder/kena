@@ -40,6 +40,7 @@ fail() { say "FAILED: $*"; exit 1; }
 
 serial=
 emulator_pid=
+child=
 lab_gradle_pid=
 lab_pid=
 control=
@@ -54,6 +55,16 @@ gone() {
         ((SECONDS < end)) || return 1
         sleep 0.5
     done
+}
+
+# Runs a long command so that this script can be stopped meanwhile: bash waits for a foreground command first.
+run() {
+    local code=0
+    "$@" </dev/null &
+    child=$!
+    wait "$child" || code=$?
+    child=
+    return "$code"
 }
 
 # Sends one command to the lab and prints its answer.
@@ -74,6 +85,12 @@ clean_up() {
     trap - EXIT
     trap '' INT TERM
     set +e
+    if alive "$child"; then
+        kill "$child" 2>/dev/null
+        gone "$child" 15 || say "Process $child did not stop"
+        # The tests go on by themselves on the emulator.
+        [[ -n $serial ]] && "$adb" -s "$serial" shell am force-stop "$app" >/dev/null 2>&1 </dev/null
+    fi
     if alive "$lab_gradle_pid"; then
         [[ -n $control ]] && (ask_lab '{"do":"quit"}') >/dev/null 2>&1
         if [[ -z $control ]] || ! gone "$lab_gradle_pid" 30; then
@@ -102,20 +119,22 @@ running_emulator() { "$adb" devices | awk '$1 ~ /^emulator-/ && $2 == "device" &
 
 start_emulator() {
     "$adb" start-server >"$logs/adb.log" 2>&1
-    # One that is still starting is listed as offline.
-    if [[ $("$adb" devices) == *emulator-* ]]; then
-        say "Using the emulator that is running"
-    else
-        say "Starting the emulator"
-        "$sdk/emulator/emulator" -avd kena37 -no-window -no-audio -no-boot-anim -no-metrics \
-            -gpu swiftshader_indirect -memory 2560 -cores 4 >"$logs/emulator.log" 2>&1 </dev/null &
-        emulator_pid=$!
-    fi
-    local end=$((SECONDS + 300))
+    local end=$((SECONDS + 300)) found=
     until serial=$(running_emulator) && [[ -n $serial ]] &&
         [[ $("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null </dev/null | tr -d '\r') == 1 ]] &&
         "$adb" -s "$serial" shell pm path android >/dev/null 2>&1 </dev/null; do
-        if [[ -n $emulator_pid ]] && ! alive "$emulator_pid"; then fail "the emulator stopped, see $logs/emulator.log"; fi
+        if [[ -n $emulator_pid ]]; then
+            alive "$emulator_pid" || fail "the emulator stopped, see $logs/emulator.log"
+        elif [[ $("$adb" devices) == *emulator-* ]]; then
+            # One that is still starting is listed as offline. So is one that is stopping, so keep looking.
+            [[ -n $found ]] || say "Waiting for the emulator that is running"
+            found=1
+        else
+            say "Starting the emulator"
+            "$sdk/emulator/emulator" -avd kena37 -no-window -no-audio -no-boot-anim -no-metrics \
+                -gpu swiftshader_indirect -memory 2560 -cores 4 >"$logs/emulator.log" 2>&1 </dev/null &
+            emulator_pid=$!
+        fi
         ((SECONDS < end)) || fail "the emulator did not start in 5 minutes"
         sleep 2
     done
@@ -165,8 +184,8 @@ run_tests() {
         shift 2
     done
     say "Running $name"
-    timeout 2400 "$adb" -s "$serial" shell am instrument -w -r "${arguments[@]}" \
-        "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 </dev/null || true
+    run timeout 2400 "$adb" -s "$serial" shell am instrument -w -r "${arguments[@]}" \
+        "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 || true
     tr -d '\r' <"$log" >"$log.tmp" && mv "$log.tmp" "$log"
     ok=$(sed -nE 's/^OK \(([0-9]+) tests?\)$/\1/p' "$log" | tail -1)
     ran=$(grep -c '^INSTRUMENTATION_STATUS_CODE: 1$' "$log" || true)
@@ -188,7 +207,7 @@ run_tests() {
 }
 
 say "Building"
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :hub:testClasses --console=plain >"$logs/build.log" 2>&1 </dev/null ||
+run ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :hub:testClasses --console=plain >"$logs/build.log" 2>&1 ||
     fail "the build, see $logs/build.log"
 start_emulator
 install_apks
