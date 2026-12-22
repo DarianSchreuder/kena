@@ -33,8 +33,8 @@ fun hubServer(
             sslConnector(
                 keyStore = identity.keyStore,
                 keyAlias = HubIdentity.ALIAS,
-                keyStorePassword = { identity.password },
-                privateKeyPassword = { identity.password },
+                keyStorePassword = { identity.password.copyOf() },
+                privateKeyPassword = { identity.password.copyOf() },
             ) {
                 this.port = port
                 this.host = host
