@@ -48,12 +48,11 @@ fun Marked.text(): String = when (this) {
     is Marked.Already -> "Already marked ${status.text().lowercase()}"
 }
 
-/** "Present 20 · Late 1 · …", with zeros left in so that the teacher sees every kind. */
-fun countsText(register: Register): String {
+/** How many of each mark, with zeros left in so that the teacher sees every kind. Null is nobody's mark yet. */
+fun counts(register: Register): List<Pair<AttendanceStatus?, Int>> {
     val counts = register.learners.values.groupingBy { it.status }.eachCount()
-    return (AttendanceStatus.entries + null)
-        .filter { it != null || !register.submitted }
-        .joinToString(" · ") { "${it.text()} ${counts[it] ?: 0}" }
+    val kinds = (if (register.submitted) emptyList() else listOf<AttendanceStatus?>(null)) + AttendanceStatus.entries
+    return kinds.map { it to (counts[it] ?: 0) }
 }
 
 @Composable
@@ -288,12 +287,10 @@ private const val ALL = "ALL"
 /** How many of each mark, which are also the ways to filter the list. Pressing one again shows everyone. */
 @Composable
 private fun Counts(register: Register, filter: String, onFilter: (String) -> Unit) {
-    val counts = register.learners.values.groupingBy { it.status }.eachCount()
-    val kinds = (if (register.submitted) emptyList() else listOf<AttendanceStatus?>(null)) + AttendanceStatus.entries
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         MarksBar(register)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            kinds.forEach { status ->
+            counts(register).forEach { (status, count) ->
                 val name = status?.name.orEmpty()
                 val on = filter == name
                 val tone = status.tone()
@@ -304,7 +301,7 @@ private fun Counts(register: Register, filter: String, onFilter: (String) -> Uni
                         .selectable(on, role = Role.Tab) { onFilter(if (on) ALL else name) }.padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("${counts[status] ?: 0}", color = tone.strong, style = MaterialTheme.typography.titleMedium)
+                    Text("$count", color = tone.strong, style = MaterialTheme.typography.titleMedium)
                     Text(
                         if (status == null) "To do" else status.text(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

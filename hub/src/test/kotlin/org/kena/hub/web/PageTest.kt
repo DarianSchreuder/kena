@@ -300,6 +300,29 @@ class PageTest : WebTest() {
     }
 
     @Test
+    fun `a whole class is ticked off at once, but not the lines to look at first`() {
+        // Nobody has a mark except the third, who was marked present with another class.
+        val elsewhere = SessionKey(MadeUpSchool.registerClasses[1].id, rollCall.date)
+        hub.upload(teacher, Payload.Attendance(elsewhere, classA.members[2], AttendanceStatus.PRESENT))
+        hub.upload(teacher, Payload.Submitted(rollCall, classA.members))
+        val clerk = signedIn("clerk")
+        val path = "/packs/attendance?date=$DATE"
+        val form = clerk.get(path).page.select("form[action=/packs/tick]").single { it.select("input[name=item]").size > 1 }
+        val items = form.select("input[name=item]").map { it.attr("value") }
+        assertEquals(classA.members.size - 1, items.size)
+        assertTrue(items.none { classA.members[2].value in it })
+
+        val rest = arrayOf("view" to "attendance", "date" to "$DATE")
+        // One line that is not right, and nothing is stored.
+        assertEquals(400, clerk.post("/packs/tick", *(items + "nonsense").map { "item" to it }.toTypedArray(), *rest).code)
+        assertEquals(emptyList(), hub.captured())
+
+        assertEquals(303, clerk.post("/packs/tick", *items.map { "item" to it }.toTypedArray(), *rest).code)
+        assertEquals(items.toSet(), hub.captured().map { it.item }.toSet())
+        assertTrue("${items.size} of ${classA.members.size} typed in" in clerk.get(path).text)
+    }
+
+    @Test
     fun `ticks are checked and never lead somewhere else`() {
         val clerk = signedIn("clerk")
         assertEquals(400, clerk.post("/packs/tick", "item" to "nonsense").code)

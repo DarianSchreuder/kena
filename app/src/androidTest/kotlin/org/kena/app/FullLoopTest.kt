@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -132,9 +134,9 @@ class FullLoopTest {
     }
 
     private fun openRegister(className: String) {
-        press("Take a register")
+        tab("Register")
+        see("Classes")
         press(className)
-        see("Mark scans as late")
         see("$className · Roll call")
     }
 
@@ -148,9 +150,9 @@ class FullLoopTest {
         await("$number to be $status") { register(session).learners[LearnerId(learners.getValue(number).id)]?.status == status }
 
     private fun lateSwitch(on: Boolean) {
-        list().performScrollToNode(isToggleable())
-        compose.onNode(isToggleable()).performClick()
-        compose.onNode(isToggleable()).run { if (on) assertIsOn() else assertIsOff() }
+        val switch = compose.onNode(isToggleable() and hasText("Late"))
+        switch.performClick()
+        switch.run { if (on) assertIsOn() else assertIsOff() }
     }
 
     /** Holds the learner's printed card in front of the camera. */
@@ -168,25 +170,45 @@ class FullLoopTest {
         compose.onAllNodesWithText(name(number)).onLast().performClick()
         see("Reason (if any)")
         if (reason != null) type("Reason (if any)", reason)
-        press("Mark ${status.name.lowercase()}")
+        // The buttons come after the counts, which have the same names.
+        compose.onAllNodesWithText(status.name.lowercase().replaceFirstChar(Char::uppercase)).onLast().performClick()
         awaitStatus(session, number, status)
     }
 
-    private fun counts(text: String) {
-        list().performScrollToNode(isToggleable())
-        see(text)
+    private fun count(kind: String, number: Int) = compose.waitUntil("$number $kind", WAIT) {
+        compose.onAllNodes(isSelectable() and hasText(kind) and hasText("$number")).fetchSemanticsNodes().isNotEmpty()
     }
 
     private fun waiting() = runBlocking { phone.db.events().waitingCount() }
 
+    /** With the phone's own back button. */
     private fun backHome() {
-        while (true) {
-            // The home screen stays empty until its lists are read, and then there is no way back to press either.
-            compose.waitUntil("the home screen or a way back", WAIT) { shows("Today's registers") || shows("‹ Back") }
-            if (shows("Today's registers")) return
-            press("‹ Back")
+        while (!shows("Today's registers")) {
+            activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             compose.waitForIdle()
+            assertTrue("The app was left", activity.state.isAtLeast(Lifecycle.State.STARTED))
+            // The home screen stays empty until its lists are read.
+            runCatching { compose.waitUntil("the home screen", 2_000) { shows("Today's registers") } }
         }
+    }
+
+    /** One of the tabs at the bottom, which are drawn last. */
+    private fun tab(name: String) {
+        see(name)
+        compose.onAllNodesWithText(name).onLast().performClick()
+        compose.waitForIdle()
+    }
+
+    /** The PIN is typed on keys of the app's own. */
+    private fun pin(digits: String, then: String) {
+        digits.forEach { press(it.toString()) }
+        press(then)
+    }
+
+    private fun openSync() {
+        tab("More")
+        press("Sync with the hub")
+        see("Last contact")
     }
 
     // --- The loop ---
@@ -209,14 +231,15 @@ class FullLoopTest {
         // Pair with what the hub's page shows, and choose a PIN.
         see("Pair this phone")
         val invite = lab.ask("invite", "person" to "Teacher Amber")
+        press("Type it in instead")
         type("Hub address", invite.text("url"))
         type("Fingerprint", invite.text("pin"))
         type("Pairing code", invite.text("code"))
         press("Pair")
         see("Choose a PIN")
-        type("New PIN", "4826")
-        type("The same PIN again", "4826")
-        press("Save PIN")
+        pin("4826", "Next")
+        see("The same PIN again")
+        pin("4826", "Save")
 
         // Download.
         await("the class list") {
@@ -230,7 +253,7 @@ class FullLoopTest {
         lab.ask("proxy", "mode" to "offline")
         val a = session("8A")
         openRegister("8A")
-        see("Not recorded 15")
+        count("To do", 15)
         listOf("00101", "00102", "00104", "00108", "00110", "00112", "00115").forEach { scan(a, it) }
         lateSwitch(on = true)
         scan(a, "00103", AttendanceStatus.LATE)
@@ -239,13 +262,13 @@ class FullLoopTest {
         byHand(a, "00106", AttendanceStatus.EXCUSED, "Sports day")
         byHand(a, "00111", AttendanceStatus.EXCUSED)
         byHand(a, "00114", AttendanceStatus.LATE)
-        counts("Present 7 · Late 2 · Absent 1 · Excused 2 · Not recorded 3")
+        listOf("Present" to 7, "Late" to 2, "Absent" to 1, "Excused" to 2, "To do" to 3).forEach { (kind, n) -> count(kind, n) }
         backHome()
 
         // 8B is started and never submitted.
         val b = session("8B")
         openRegister("8B")
-        see("Not recorded 15")
+        count("To do", 15)
         scan(b, "00116")
         scan(b, "00117")
         byHand(b, "00118", AttendanceStatus.ABSENT, "Phoned in")
@@ -253,7 +276,6 @@ class FullLoopTest {
         backHome()
 
         openRegister("8A")
-        list().performScrollToNode(hasText("Submit register"))
         press("Submit register")
         see("3 without a mark will be recorded as absent")
         press("Submit")
@@ -268,11 +290,14 @@ class FullLoopTest {
         // Trying to send fails, loses nothing, and the hub knows of no register. The 19 records are
         // 12 marks in 8A, 4 in 8B, 1 submitted register and 2 corrections.
         assertEquals(19, waiting())
+        openSync()
         press("Sync now")
         await("the sync to fail") {
             !app.engine.running.value && phone.db.settings().get(SyncSettings.MESSAGE) != null
         }
         assertEquals(19, waiting())
+        see("19 records safe on this phone")
+        backHome()
         assertEquals("0", lab.ask("info").text("phoneEvents"))
         checkPack("offline")
 
@@ -304,10 +329,12 @@ class FullLoopTest {
     }
 
     private fun sync() {
+        openSync()
         press("Sync now")
         await("everything to be sent") { !app.engine.running.value && waiting() == 0 }
         assertEquals(emptyList<Any>(), runBlocking { phone.db.events().refused() })
-        see("0 record(s) waiting to be sent")
+        see("Everything has been sent")
+        backHome()
     }
 
     /** The same events with the same content on both sides, so nothing was lost, doubled or changed on the way. */

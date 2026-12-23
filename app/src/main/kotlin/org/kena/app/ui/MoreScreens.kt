@@ -52,20 +52,25 @@ private fun rememberSyncState(): SyncState {
     val problem by remember { settings.watch(SyncSettings.MESSAGE) }.collectAsState(null)
     val held by remember { settings.watch(SyncSettings.HELD) }.collectAsState(null)
     val pairAgain by remember { settings.watch(SyncSettings.PAIR_AGAIN) }.collectAsState(null)
+    val elsewhere by remember { app.db.events().watchWaitingElsewhere() }.collectAsState(0)
     val syncing by app.engine.running.collectAsState()
     val records = if (waiting == 1) "1 record" else "$waiting records"
     return when {
         syncing -> SyncState("Syncing…", "Talking to the hub…", R.drawable.ic_sync, colors.neutral)
         pairAgain != null || held != null || refused.isNotEmpty() || setAside.isNotEmpty() ->
             SyncState("Needs attention", "Something needs attention", R.drawable.ic_warning, colors.bad)
-        problem != null -> SyncState(
-            if (waiting > 0) "$waiting waiting" else "Hub not reached",
-            if (waiting > 0) "$records safe on this phone, waiting for the hub" else "The hub could not be reached",
-            R.drawable.ic_cloud_off,
-            colors.warning,
-        )
+        waiting > 0 && problem != null ->
+            SyncState("$waiting waiting", "$records safe on this phone, waiting for the hub", R.drawable.ic_cloud_off, colors.warning)
         waiting > 0 ->
             SyncState("$waiting waiting", "$records safe on this phone, waiting to be sent", R.drawable.ic_cloud_upload, colors.warning)
+        // Never "all sent" while the phone still holds something that no hub has.
+        elsewhere > 0 -> SyncState(
+            "$elsewhere not sent",
+            if (elsewhere == 1) "1 record is for another hub" else "$elsewhere records are for another hub",
+            R.drawable.ic_warning,
+            colors.warning,
+        )
+        problem != null -> SyncState("Hub not reached", "The hub could not be reached", R.drawable.ic_cloud_off, colors.warning)
         contact == null -> SyncState("Not synced yet", "Not synced yet", R.drawable.ic_cloud_off, colors.neutral)
         else -> SyncState("All sent", "Everything has been sent", R.drawable.ic_cloud_done, colors.good)
     }

@@ -17,7 +17,7 @@ import org.kena.app.ui.Lock
 import org.kena.app.ui.Opened
 import org.kena.app.ui.Pupil
 import org.kena.app.ui.School
-import org.kena.app.ui.countsText
+import org.kena.app.ui.counts
 import org.kena.app.ui.linkMessage
 import org.kena.app.ui.sessionsOn
 import org.kena.core.AttendanceStatus
@@ -152,10 +152,10 @@ class ScreenLogicTest {
     fun countsShowNotRecordedOnlyBeforeSubmitting() {
         val mark = TimedEvent(event(1, Payload.Attendance(rollCall, learner, AttendanceStatus.PRESENT)), 1)
         val open = buildRegister(rollCall, eightA.members, listOf(mark))
-        assertEquals("Present 1 · Late 0 · Absent 0 · Excused 0 · Not recorded 24", countsText(open))
+        assertEquals(listOf(24, 1, 0, 0, 0), counts(open).map { it.second })
         val submitted = TimedEvent(event(2, Payload.Submitted(rollCall, eightA.members)), 2)
         val closed = buildRegister(rollCall, eightA.members, listOf(mark, submitted))
-        assertEquals("Present 1 · Late 0 · Absent 24 · Excused 0", countsText(closed))
+        assertEquals(AttendanceStatus.entries.zip(listOf(1, 0, 24, 0)), counts(closed))
     }
 
     @Test

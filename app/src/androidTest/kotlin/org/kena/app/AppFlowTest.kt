@@ -3,6 +3,7 @@ package org.kena.app
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -80,12 +81,12 @@ class AppFlowTest {
         phone.close()
     }
 
-    private fun see(text: String) = compose.waitUntil("$text to show", 10_000) {
+    private fun see(text: String) = compose.waitUntil("$text to show", WAIT) {
         compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
     }
 
     private fun await(what: String, check: suspend () -> Boolean) =
-        compose.waitUntil(what, 10_000) { runBlocking { check() } }
+        compose.waitUntil(what, WAIT) { runBlocking { check() } }
 
     /** Buttons on scrolling screens may be below the edge. */
     private fun press(text: String) {
@@ -100,14 +101,32 @@ class AppFlowTest {
 
     /** The screen that reads cards may still be opening, and Compose draws only while the test waits this way. */
     private fun scan(card: CardId) {
-        compose.waitUntil("a screen that reads cards", 10_000) { scanner.listening }
+        compose.waitUntil("a screen that reads cards", WAIT) { scanner.listening }
         scanner.scan(card)
     }
 
+    /** One of the tabs at the bottom, which are drawn last. */
+    private fun tab(name: String) {
+        see(name)
+        compose.onAllNodesWithText(name).onLast().performClick()
+        compose.waitForIdle()
+    }
+
+    /** The PIN is typed on keys of the app's own. */
+    private fun pin(digits: String, then: String) {
+        digits.forEach { press(it.toString()) }
+        press(then)
+    }
+
+    private fun count(kind: String, number: Int) = compose.waitUntil("$number $kind", WAIT) {
+        compose.onAllNodes(isSelectable() and hasText(kind) and hasText("$number")).fetchSemanticsNodes().isNotEmpty()
+    }
+
     private fun openRegister() {
-        press("Take a register")
+        tab("Register")
+        see("Classes")
         press(group.name)
-        see("Not recorded 25")
+        count("To do", 25)
     }
 
     private fun register(): Register = runBlocking {
@@ -124,24 +143,27 @@ class AppFlowTest {
         openRegister()
 
         scan(card(0))
-        see("Present 1 ·")
+        count("Present", 1)
         scan(card(0))
         see("Already marked present")
         assertEquals(1, runBlocking { phone.db.events().waitingCount() })
 
-        compose.onNode(isToggleable()).performClick()
+        compose.onNode(isToggleable() and hasText("Late")).performClick()
         scan(card(1))
-        see("Late 1 ·")
+        count("Late", 1)
 
         // Unmarked learners are not shown as absent.
-        see("Absent 0 · Excused 0 · Not recorded 23")
+        count("Absent", 0)
+        count("Excused", 0)
+        count("To do", 23)
 
         scrollList(name(2))
         compose.onNodeWithText(name(2)).performClick()
-        press("Mark excused")
+        see("Reason (if any)")
+        // The buttons come after the counts, which have the same names.
+        compose.onAllNodesWithText("Excused").onLast().performClick()
         await("excused") { status(2) == AttendanceStatus.EXCUSED }
 
-        scrollList("Submit register")
         press("Submit register")
         see("22 without a mark will be recorded as absent")
         assertEquals(null, status(3))
@@ -155,11 +177,9 @@ class AppFlowTest {
         await("corrected") { status(3) == AttendanceStatus.LATE }
 
         activity.recreate()
-        // The list comes back where it was, further down.
-        compose.waitUntil("the list to show", 10_000) {
-            compose.onAllNodes(hasScrollToNodeAction()).fetchSemanticsNodes().isNotEmpty()
-        }
-        scrollList("Submitted. You can still correct marks.")
+        see("Submitted")
+        see("Done")
+        count("Late", 2)
         assertEquals(AttendanceStatus.LATE, status(3))
     }
 
@@ -196,8 +216,7 @@ class AppFlowTest {
     fun recreationKeepsTheMarksAndTheOpenQuestion() {
         openRegister()
         scan(card(0))
-        see("Present 1 ·")
-        scrollList("Submit register")
+        count("Present", 1)
         press("Submit register")
 
         activity.recreate()
@@ -217,11 +236,10 @@ class AppFlowTest {
 
         phone.app.lock.lock()
         see("Kena is locked")
-        compose.waitUntil("scanning to stop", 10_000) { !scanner.listening }
+        compose.waitUntil("scanning to stop", WAIT) { !scanner.listening }
         compose.onNodeWithText("Chess club").assertDoesNotExist()
 
-        compose.onNode(hasSetTextAction()).performTextInput("4826")
-        press("Unlock")
+        pin("4826", "Unlock")
         see("Chess club")
         see("In this group: 0")
     }
@@ -239,25 +257,27 @@ class AppFlowTest {
         see("already in the group")
         scan(card(1))
         see("In this group: 2")
-        press("Save group")
+        press("Save group (2)")
 
         await("saved") { payloads().filterIsInstance<Payload.GroupSaved>().size == 1 }
         val saved = runBlocking { payloads().single() as Payload.GroupSaved }
         assertEquals("Chess", saved.name)
         assertEquals(listOf(learners[0].id, learners[1].id), saved.members)
-        see("Chess (2)")
+        see("Chess")
+        see("2 learners")
     }
 
     @Test
     fun anIncidentIsLoggedCorrectedAndALevelFiveWaits() {
-        press("Log incident")
-        see("Incident: who?")
+        press("Misconduct")
+        see("Who is it about?")
         scan(card(0))
-        see("Misconduct, level 5")
-        press("D501 · Serious misconduct")
-        press("Check and save")
+        press("What happened?")
+        press("Serious misconduct")
         see("it waits for the principal")
-        press("Save incident")
+        press("Save misconduct")
+        see("Save this incident?")
+        press("Save")
 
         await("saved") { payloads().isNotEmpty() }
         val incident = runBlocking { payloads().single() as Payload.Incident }
@@ -265,8 +285,10 @@ class AppFlowTest {
         assertEquals(5, incident.level)
         assertEquals(50, incident.points)
 
-        press("Find learner")
+        see("Who is it about?")
+        tab("Learners")
         scan(card(0))
+        press("Incidents (1)")
         see("Level 5: the principal decides")
         // A teacher may not withdraw it.
         see("Only the principal can withdraw")
@@ -275,10 +297,10 @@ class AppFlowTest {
 
     @Test
     fun aCardOfAnotherLearnerIsRefused() {
-        press("Find learner")
-        see("Name or class")
+        tab("Learners")
+        see("Name or number")
         compose.onNode(hasSetTextAction()).performTextInput(name(0))
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(name(1)).fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(WAIT) { compose.onAllNodesWithText(name(1)).fetchSemanticsNodes().isEmpty() }
         // The search box shows the name too; the learner's row comes after it.
         compose.onAllNodesWithText(name(0)).onLast().performClick()
         press("Link a card")
@@ -300,12 +322,12 @@ class AppFlowTest {
     @Test
     fun aHeldPhoneSaysWhyItWaits() {
         runBlocking { phone.db.settings().put(Setting(SyncSettings.HELD, "true")) }
-        see("someone at the hub has to confirm this phone")
+        see("someone there has to confirm this phone")
         see("Nothing is lost")
         see("Take a register")
 
         runBlocking { phone.db.settings().remove(SyncSettings.HELD) }
-        gone("someone at the hub has to confirm this phone")
+        gone("someone there has to confirm this phone")
     }
 
     @Test
@@ -315,6 +337,8 @@ class AppFlowTest {
             val event = phone.app.recorder.record(Payload.Incident(learners[0].id, "D101", 1, 1))
             phone.db.events().noteFailure(event.id.value, 4, System.currentTimeMillis(), setAside = true)
         }
+        see("Needs attention")
+        openSync()
         see("The hub has an error with these")
         see(learners[0].surname)
 
@@ -331,14 +355,27 @@ class AppFlowTest {
             phone.db.otherHubs().leave("a".repeat(64), "b".repeat(64))
             phone.db.hubLink().get()!!.copy(deviceId = "device-2").also { phone.db.hubLink().save(it) }
         }
+        // The home screen may not say that everything has been sent.
+        see("1 not sent")
+        openSync()
+        see("1 record is for another hub")
         see("1 record(s) were made for another hub and stay on this phone")
-        see("0 record(s) waiting to be sent")
 
         runBlocking { phone.db.hubLink().save(link.copy(carryOver = true)) }
         see("1 record(s) from the lost hub waiting to be handed over")
     }
 
-    private fun gone(text: String) = compose.waitUntil("$text to go", 10_000) {
+    private fun openSync() {
+        tab("More")
+        press("Sync with the hub")
+        see("Last contact")
+    }
+
+    private fun gone(text: String) = compose.waitUntil("$text to go", WAIT) {
         compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isEmpty()
+    }
+
+    private companion object {
+        const val WAIT = 10_000L
     }
 }
