@@ -23,6 +23,9 @@ internal class Form(
 ) {
     operator fun get(name: String): String = fields[name]?.firstOrNull().orEmpty()
 
+    /** Every value of a field that is there more than once. */
+    fun all(name: String): List<String> = fields[name].orEmpty()
+
     fun file(name: String): ByteArray = files[name]?.takeIf { it.isNotEmpty() } ?: refuse("Choose a file first.")
 }
 

@@ -1,17 +1,11 @@
 package org.kena.hub.web
 
-import kotlinx.html.FlowContent
-import kotlinx.html.button
-import kotlinx.html.details
-import kotlinx.html.h2
-import kotlinx.html.p
-import kotlinx.html.summary
-import kotlinx.html.td
+import kotlinx.html.*
 import org.kena.core.IncidentCode
 import org.kena.core.IncidentKind
 
 private fun Context.codeForm(on: FlowContent, code: IncidentCode?) = with(on) {
-    post("/codes/save", classes = "row") {
+    post("/codes/save", classes = "stack") {
         field("code", "Code", code?.code.orEmpty())
         field("description", "Description", code?.description.orEmpty())
         choice(
@@ -30,22 +24,19 @@ internal val codeRoutes = listOf(
         val codes = data.codes().sortedWith(compareBy({ !it.active }, { it.kind }, { it.level }, { it.code }))
         session()
         Reply.Page("Incident codes") {
-            p { +"Copy codes, levels and points from SA-SAMS menu 1.11." }
+            div("bar") {
+                span("quiet") { +"Copy codes, levels and points from SA-SAMS menu 1.11." }
+                span("end") {}
+                popup("add-code", "Add a code", "Add a code", "main", Icon.ADD) { codeForm(this, null) }
+            }
             listing(listOf("Code", "Description", "Level", "Points", "State", ""), codes, "No codes yet.") { code ->
                 cell(code.code)
                 cell(code.description)
-                cell(code.level?.toString() ?: "Merit")
+                td { levelPill(code.level) }
                 cell(code.points.toString())
-                cell(if (code.active) "In use" else "Not in use")
-                td {
-                    details {
-                        summary { +"Change" }
-                        codeForm(this, code)
-                    }
-                }
+                pillCell(if (code.active) "In use" else "Not in use", if (code.active) Tone.GOOD else Tone.QUIET)
+                td { popup("code-${codes.indexOf(code)}", "Change", "${code.code} ${code.description}") { codeForm(this, code) } }
             }
-            h2 { +"Add a code" }
-            codeForm(this, null)
         }
     },
 

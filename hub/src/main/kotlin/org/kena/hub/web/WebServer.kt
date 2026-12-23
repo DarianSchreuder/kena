@@ -14,6 +14,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.netty.NettyApplicationEngine
 import io.ktor.server.request.header
+import io.ktor.server.request.path
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
@@ -187,11 +188,11 @@ private class Web(val data: HubData, val clock: () -> Long) {
                 val message = session?.message.also { session?.message = null }
                 var status = reply.status
                 val html = try {
-                    renderPage(reply, user, session?.csrf, message)
+                    renderPage(reply, user, session?.csrf, message, call.request.path())
                 } catch (e: Exception) {
                     logFailure("Drawing a page", e)
                     status = HttpStatusCode.InternalServerError
-                    renderPage(errorPage(status, SOMETHING_WRONG), user, session?.csrf, null)
+                    renderPage(errorPage(status, SOMETHING_WRONG), user, session?.csrf, null, call.request.path())
                 }
                 call.respondText(html, ContentType.Text.Html.withParameter("charset", "utf-8"), status)
             }

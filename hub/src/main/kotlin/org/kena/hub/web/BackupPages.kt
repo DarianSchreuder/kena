@@ -3,12 +3,22 @@ package org.kena.hub.web
 import java.io.IOException
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
-import kotlinx.html.InputType
-import kotlinx.html.button
-import kotlinx.html.h2
-import kotlinx.html.p
+import kotlinx.html.*
 
 private const val MIN_PASSPHRASE_LENGTH = 12
+
+private fun Context.backupForm(on: FlowContent, folder: String) = with(on) {
+    p {
+        +"Choose a folder, best on a USB drive. Write the passphrase down and keep it away from this PC. "
+        +"Without it a backup cannot be opened, and the hub does not keep it."
+    }
+    post("/backup/setup", classes = "stack") {
+        field("folder", "Folder, such as E:\\Kena", folder)
+        field("passphrase", "Passphrase (at least $MIN_PASSPHRASE_LENGTH characters)", type = InputType.password)
+        field("again", "Passphrase again", type = InputType.password)
+        button { +"Save" }
+    }
+}
 
 internal val backupRoutes = listOf(
     get("/backup", Access.ADMIN) {
@@ -17,23 +27,30 @@ internal val backupRoutes = listOf(
         session()
         Reply.Page("Backup") {
             if (warning != null) warning(warning)
-            p { +"The hub makes an encrypted copy of its records every night." }
-            p { +"Folder: ${status.folder ?: "not chosen"}" }
-            p { +"Last successful backup: ${status.lastSuccessMillis?.let(::time) ?: "never"}" }
-            status.lastFile?.let { p { +"File: $it" } }
             status.lastError?.let { warning("The last attempt failed: $it") }
-            if (status.folder != null) action("/backup/run", "Back up now")
-
-            h2 { +"Set up backup" }
-            p {
-                +"Choose a folder, best on a USB drive. Write the passphrase down and keep it away from this PC. "
-                +"Without it a backup cannot be opened, and the hub does not keep it."
+            if (status.folder == null) {
+                p { +"The hub can make an encrypted copy of its records every night. Set it up once, here." }
+                div("box") { backupForm(this, status.folder?.toString().orEmpty()) }
+                return@Page
             }
-            post("/backup/setup", classes = "stack") {
-                field("folder", "Folder, such as E:\\Kena", status.folder?.toString().orEmpty())
-                field("passphrase", "Passphrase (at least $MIN_PASSPHRASE_LENGTH characters)", type = InputType.password)
-                field("again", "Passphrase again", type = InputType.password)
-                button { +"Save" }
+            div("box") {
+                h2 { +"An encrypted copy is made every night" }
+                dl("facts") {
+                    dt { +"Last backup" }
+                    dd { +(status.lastSuccessMillis?.let(::time) ?: "Never") }
+                    dt { +"Folder" }
+                    dd { +status.folder.toString() }
+                    status.lastFile?.let {
+                        dt { +"File" }
+                        dd { +it.fileName.toString() }
+                    }
+                }
+                div("bar") {
+                    action("/backup/run", "Back up now", style = "main")
+                    popup("setup", "Change folder or passphrase", "Set up the backup again") {
+                        backupForm(this, status.folder.toString())
+                    }
+                }
             }
         }
     },

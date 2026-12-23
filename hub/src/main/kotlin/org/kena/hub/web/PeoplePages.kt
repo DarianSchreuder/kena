@@ -1,15 +1,7 @@
 package org.kena.hub.web
 
 import java.util.UUID
-import kotlinx.html.FlowContent
-import kotlinx.html.InputType
-import kotlinx.html.button
-import kotlinx.html.details
-import kotlinx.html.h2
-import kotlinx.html.hiddenInput
-import kotlinx.html.p
-import kotlinx.html.summary
-import kotlinx.html.td
+import kotlinx.html.*
 import org.kena.core.Person
 import org.kena.core.PersonId
 import org.kena.core.Role
@@ -31,7 +23,7 @@ private fun keepsAnAdmin(logins: List<HubLogin>, people: List<Person>) {
 }
 
 private fun Context.personForm(on: FlowContent, person: Person?) = with(on) {
-    post("/people/save", classes = "row") {
+    post("/people/save", classes = "stack") {
         if (person != null) {
             hiddenInput(name = "id") { value = person.id.value }
         }
@@ -49,41 +41,45 @@ internal val peopleRoutes = listOf(
         val logins = data.logins().sortedBy { it.username }
         session()
         Reply.Page("People and logins") {
-            h2 { +"People" }
+            div("bar") {
+                h2 { +"People" }
+                span("end") {}
+                popup("add-person", "Add a person", "Add a person", "main", Icon.ADD) { personForm(this, null) }
+            }
             listing(listOf("Name", "Role", "State", ""), people, "Nobody yet.") { person ->
                 cell(person.name)
                 cell(person.role.words())
-                cell(if (person.active) "At the school" else "Left")
-                td {
-                    details {
-                        summary { +"Change" }
-                        personForm(this, person)
+                pillCell(if (person.active) "At the school" else "Left", if (person.active) Tone.GOOD else Tone.QUIET)
+                td { popup("person-${people.indexOf(person)}", "Change", person.name) { personForm(this, person) } }
+            }
+
+            div("bar") {
+                h2 { +"Logins for these pages" }
+                span("end quiet") { +"Teachers need none: they use the phone app." }
+                popup("add-login", "Add or change a login", "Add or change a login", "main", Icon.ADD) {
+                    p("quiet") { +"Giving an existing user name replaces that login, password and all." }
+                    post("/logins/save", classes = "stack") {
+                        field("username", "User name")
+                        field("password", "Password (at least $MIN_PASSWORD_LENGTH characters)", type = InputType.password)
+                        choice(
+                            "person", "Person",
+                            listOf("" to "Not linked") + people.filter { it.active }.map { it.id.value to "${it.name} (${it.role.words()})" },
+                        )
+                        checkbox("admin", "Administrator", checked = false)
+                        button { +"Save login" }
                     }
                 }
             }
-            h2 { +"Add a person" }
-            personForm(this, null)
-
-            h2 { +"Logins for these pages" }
             listing(listOf("User name", "Person", "Administrator", ""), logins) { login ->
                 cell(login.username)
                 cell(login.person?.let(names::get) ?: "Not linked")
                 cell(if (login.isAdmin) "Yes" else "No")
-                td { action("/logins/delete", "Delete", "username" to login.username) }
-            }
-            h2 { +"Add or change a login" }
-            p("quiet") {
-                +"Giving an existing user name replaces that login, password and all. Teachers need none: they use the phone app."
-            }
-            post("/logins/save", classes = "stack") {
-                field("username", "User name")
-                field("password", "Password (at least $MIN_PASSWORD_LENGTH characters)", type = InputType.password)
-                choice(
-                    "person", "Person",
-                    listOf("" to "Not linked") + people.filter { it.active }.map { it.id.value to "${it.name} (${it.role.words()})" },
-                )
-                checkbox("admin", "Administrator", checked = false)
-                button { +"Save login" }
+                td {
+                    careful(
+                        "login-${logins.indexOf(login)}", "/logins/delete", "Delete", "Delete the login ${login.username}?",
+                        "They can no longer sign in to these pages. The person and their records stay.", "username" to login.username,
+                    )
+                }
             }
         }
     },

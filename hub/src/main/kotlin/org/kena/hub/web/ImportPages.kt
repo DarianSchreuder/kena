@@ -1,13 +1,6 @@
 package org.kena.hub.web
 
-import kotlinx.html.FlowContent
-import kotlinx.html.a
-import kotlinx.html.button
-import kotlinx.html.fileInput
-import kotlinx.html.h2
-import kotlinx.html.hiddenInput
-import kotlinx.html.label
-import kotlinx.html.p
+import kotlinx.html.*
 import org.kena.hub.data.ColumnMapping
 import org.kena.hub.data.ImportPreview
 import org.kena.hub.data.LearnerField
@@ -46,6 +39,7 @@ private fun Context.columnsPage(upload: Upload, index: Int): Reply {
     val summary = data.readSpreadsheet(upload.file)
     if (index !in summary.sheets.indices) refuse("The file has no such sheet.")
     return Reply.Page("Choose the columns") {
+        walk(1)
         if (summary.sheets.size > 1) {
             p {
                 +"Sheet: "
@@ -56,6 +50,13 @@ private fun Context.columnsPage(upload: Upload, index: Int): Reply {
         }
         columnForm(this, upload, summary, index)
         action("/import/cancel", "Cancel")
+    }
+}
+
+/** Where the import stands, as three words. */
+private fun FlowContent.walk(at: Int) = ol("walk") {
+    listOf("Choose the file", "Match the columns", "Check and import").forEachIndexed { i, name ->
+        li(if (i == at) "here" else null) { +"${i + 1}. $name" }
     }
 }
 
@@ -80,8 +81,9 @@ internal val importRoutes = listOf(
     get("/import", Access.ADMIN) {
         session()
         Reply.Page("Import learners") {
+            walk(0)
             p { +"Choose the Excel file exported from SA-SAMS. Nothing changes until you confirm." }
-            post("/import/upload", files = true, classes = "row") {
+            post("/import/upload", files = true, classes = "stack box") {
                 label {
                     +"Excel file"
                     fileInput(name = "file") { accept = ".xlsx,.xls" }
@@ -116,6 +118,7 @@ internal val importRoutes = listOf(
         val preview = data.previewImport(upload.file, mapping)
         upload.columns = mapping
         Reply.Page("Check the import") {
+            walk(2)
             counts(preview)
             if (preview.newClasses.isNotEmpty()) p { +"New classes: ${preview.newClasses.joinToString()}" }
             part("Rows that will be skipped", preview.problems) { "Row ${it.row}: ${it.message}" }
@@ -149,7 +152,7 @@ internal val importRoutes = listOf(
         Reply.Page("Import done") {
             counts(result)
             part("Rows that were skipped", result.problems) { "Row ${it.row}: ${it.message}" }
-            p { a(href = "/learners") { +"See the learners" } }
+            p { a(href = "/learners", classes = "button main") { +"See the learners" } }
         }
     },
 

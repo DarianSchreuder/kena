@@ -1,17 +1,18 @@
 package org.kena.hub.web
 
-import kotlinx.html.InputType
-import kotlinx.html.a
-import kotlinx.html.button
-import kotlinx.html.div
-import kotlinx.html.h2
-import kotlinx.html.li
-import kotlinx.html.p
-import kotlinx.html.td
-import kotlinx.html.ul
+import kotlinx.html.*
 import kotlinx.serialization.encodeToString
 import org.kena.core.DeviceId
 import org.kena.core.KenaJson
+import org.kena.hub.data.Phone
+
+private fun Context.revokeButton(on: FlowContent, id: String, phone: Phone) = with(on) {
+    careful(
+        id, "/phones/revoke", "Revoke", "Revoke this phone?",
+        "Do this when a phone is lost, stolen or handed in. It can no longer send or receive, and has to be paired again to be used.",
+        "device" to phone.id.value,
+    )
+}
 
 internal val phoneRoutes = listOf(
     get("/phones", Access.ADMIN) {
@@ -21,20 +22,33 @@ internal val phoneRoutes = listOf(
         val addresses = data.hubAddresses()
         session()
         Reply.Page("Phones") {
-            h2 { +"Pair a phone" }
-            post("/phones/invite", classes = "row") {
-                choice(
-                    "person", "Whose phone is it?",
-                    people.filter { it.active }.sortedBy { it.name }.map { it.id.value to "${it.name} (${it.role.words()})" },
-                )
-                checkbox("carry", "The hub it was used with is lost: take over its records", checked = false)
-                button { +"Show pairing code" }
-            }
-            p("quiet") {
-                +"Tick the box only if that hub is gone and there is no backup to restore, and only for the person who "
-                +"used the phone. The records wait under "
-                a(href = "/carried") { +"Lost hub" }
-                +" until you accept them."
+            div("bar") {
+                popup("pair", "Pair a phone", "Pair a phone", "main", Icon.ADD) {
+                    post("/phones/invite", classes = "stack") {
+                        choice(
+                            "person", "Whose phone is it?",
+                            people.filter { it.active }.sortedBy { it.name }.map { it.id.value to "${it.name} (${it.role.words()})" },
+                        )
+                        details {
+                            summary { +"The hub it was used with is lost" }
+                            p("quiet") {
+                                +"Tick this only if that hub is gone and there is no backup to restore, and only for the person who "
+                                +"used the phone. The records wait under Lost hub until you accept them."
+                            }
+                            checkbox("carry", "Take over its records", checked = false)
+                        }
+                        button { +"Show pairing code" }
+                    }
+                }
+                span("end quiet") { +"Hub address: ${addresses.firstOrNull() ?: "none found"}" }
+                popup("address", "Change", "Hub address") {
+                    p { +"Phones are told this address when they pair. Leave it empty to let the hub guess." }
+                    if (addresses.size > 1) p("quiet") { +"Other addresses of this PC: ${addresses.drop(1).joinToString()}" }
+                    post("/phones/address", classes = "stack") {
+                        field("url", "Address, such as https://192.168.1.10:8443", type = InputType.text, required = false)
+                        button { +"Save address" }
+                    }
+                }
             }
 
             val held = phones.filter { it.held && !it.revoked }
@@ -51,35 +65,25 @@ internal val phoneRoutes = listOf(
                     cell(phone.name)
                     cell(time(phone.pairedAtMillis))
                     cell(phone.lastSeenMillis?.let(::time) ?: "Never")
-                    td { action("/phones/confirm", "Confirm", "device" to phone.id.value) }
-                    td { action("/phones/revoke", "Revoke", "device" to phone.id.value) }
+                    td { action("/phones/confirm", "Confirm", "device" to phone.id.value, style = "good") }
+                    td { revokeButton(this, "held-${phones.indexOf(phone)}", phone) }
                 }
             }
 
-            h2 { +"Paired phones" }
+            if (held.isNotEmpty()) h2 { +"All phones" }
             listing(listOf("Person", "Phone", "Paired", "Last seen", "State", ""), phones, "No phones yet.") { phone ->
                 cell(names[phone.person] ?: "Unknown person")
                 cell(phone.name)
                 cell(time(phone.pairedAtMillis))
                 cell(phone.lastSeenMillis?.let(::time) ?: "Never")
-                cell(
-                    when {
-                        phone.revoked -> "Revoked"
-                        phone.held -> "Waiting to be confirmed"
-                        phone.elsewhere > 0 && !phone.mayCarry ->
-                            "In use. Holds ${phone.elsewhere} records made for another hub"
-                        else -> "In use"
-                    },
-                )
-                td { if (!phone.revoked) action("/phones/revoke", "Revoke", "device" to phone.id.value) }
-            }
-
-            h2 { +"Hub address" }
-            p { +"Phones are told this address when they pair: ${addresses.firstOrNull() ?: "none found"}" }
-            if (addresses.size > 1) p("quiet") { +"Other addresses of this PC: ${addresses.drop(1).joinToString()}" }
-            post("/phones/address", classes = "row") {
-                field("url", "Address, such as https://192.168.1.10:8443 (empty to let the hub guess)", type = InputType.text, required = false)
-                button { +"Save address" }
+                when {
+                    phone.revoked -> pillCell("Revoked", Tone.QUIET)
+                    phone.held -> pillCell("Waiting to be confirmed", Tone.WAIT)
+                    phone.elsewhere > 0 && !phone.mayCarry ->
+                        pillCell("In use. Holds ${phone.elsewhere} records made for another hub", Tone.WAIT)
+                    else -> pillCell("In use", Tone.GOOD)
+                }
+                td { if (!phone.revoked) revokeButton(this, "revoke-${phones.indexOf(phone)}", phone) }
             }
         }
     },
@@ -88,15 +92,26 @@ internal val phoneRoutes = listOf(
         val person = data.people().firstOrNull { it.id.value == form["person"] && it.active } ?: refuse("Choose a person.")
         val invite = data.invite(person.id, carryOver = form["carry"] == "yes")
         Reply.Page("Pair ${person.name}'s phone") {
-            p { +"Open Kena on the phone and scan this code. It works once, for 10 minutes." }
-            div("invite") { qrCode(KenaJson.encodeToString(invite)) }
-            p { +"If the camera does not work, type these on the phone instead:" }
-            ul {
-                li { +"Hub address: ${invite.url}" }
-                li { +"Fingerprint: ${invite.pin}" }
-                li { +"Pairing code: ${invite.code}" }
+            div("box invite") {
+                qrCode(KenaJson.encodeToString(invite))
+                div("facts-side") {
+                    h2 { +"Open Kena on the phone and scan this code" }
+                    p { +"It works once, for 10 minutes." }
+                    details {
+                        summary { +"The camera does not work" }
+                        p { +"Type these on the phone instead:" }
+                        dl("facts") {
+                            dt { +"Hub address" }
+                            dd { +invite.url }
+                            dt { +"Fingerprint" }
+                            dd { +invite.pin }
+                            dt { +"Pairing code" }
+                            dd { +invite.code }
+                        }
+                    }
+                }
             }
-            p { a(href = "/phones") { +"Done" } }
+            p { a(href = "/phones", classes = "button main") { +"Done" } }
         }
     },
 

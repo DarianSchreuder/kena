@@ -1,13 +1,6 @@
 package org.kena.hub.web
 
-import kotlinx.html.h2
-import kotlinx.html.h3
-import kotlinx.html.hiddenInput
-import kotlinx.html.button
-import kotlinx.html.li
-import kotlinx.html.p
-import kotlinx.html.td
-import kotlinx.html.ul
+import kotlinx.html.*
 import org.kena.core.CarriedKind
 import org.kena.core.DeviceId
 import org.kena.core.PersonId
@@ -38,11 +31,11 @@ internal val carriedRoutes = listOf(
             groups.associate { it.id.value to it.name }
         session()
         Reply.Page("Records from a lost hub") {
-            p {
+            p("quiet") {
                 +"Phones that were used with a hub that is gone hand over their records here. They count only once you "
                 +"accept them. Import the learners first, so that the hub can recognise them."
             }
-            if (phones.isEmpty()) p { +"No records have been handed over." }
+            if (phones.isEmpty()) p("message") { +"No records have been handed over." }
             phones.forEach { phone ->
                 val owner = people[phone.person]?.name ?: "Unknown person"
                 h2 { +"$owner's phone" }

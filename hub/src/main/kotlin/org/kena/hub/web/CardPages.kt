@@ -2,10 +2,7 @@ package org.kena.hub.web
 
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodeURLParameter
-import kotlinx.html.a
-import kotlinx.html.div
-import kotlinx.html.p
-import kotlinx.html.td
+import kotlinx.html.*
 import org.kena.core.GroupId
 import org.kena.core.Learner
 import org.kena.core.LearnerId
@@ -39,17 +36,20 @@ internal val cardRoutes = listOf(
         val classes = registerClasses(data.groups(), learners).filter { it.active }
         session()
         Reply.Page("Cards") {
-            p { +"Make cards for a class, then print its sheet. Single cards are on each learner's page." }
-            listing(listOf("Class", "Learners", "Without a card", "", ""), classes, "Import learners first.") { group ->
+            p("quiet") { +"Make cards for a class, then print its sheet. Single cards are on each learner's page." }
+            listing(listOf("Class", "Learners", "Without a card", "", ""), classes, "Import learners first.", "tiles cards") { group ->
                 val members = group.members.filter { it in active }
                 val without = members.count { it !in have }
                 cell(group.name)
-                cell(members.size.toString())
-                cell(without.toString())
-                td { if (without > 0) action("/cards/issue", "Make $without cards", "group" to group.id.value) }
+                cell("${members.size} learners")
+                pillCell(if (without == 0) "All made" else "$without to make", if (without == 0) Tone.GOOD else Tone.WAIT)
+                td { if (without > 0) action("/cards/issue", "Make cards", "group" to group.id.value, style = "main") }
                 td {
                     if (without < members.size) {
-                        a(href = "/cards/print?group=${group.id.value.encodeURLParameter()}") { +"Print sheet" }
+                        a(href = "/cards/print?group=${group.id.value.encodeURLParameter()}", classes = "button") {
+                            icon(Icon.PRINT)
+                            +"Print sheet"
+                        }
                     }
                 }
             }

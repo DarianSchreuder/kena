@@ -1,9 +1,6 @@
 package org.kena.hub.web
 
-import kotlinx.html.h2
-import kotlinx.html.p
-import kotlinx.html.pre
-import kotlinx.html.td
+import kotlinx.html.*
 import org.kena.core.Payload
 import org.kena.core.RefusalReason
 import org.kena.hub.data.Problem
@@ -47,6 +44,14 @@ private fun Context.describe(problem: Problem): String {
     }
 }
 
+/** Only of use to whoever repairs the hub, so it is folded away. */
+private fun TR.sent(json: String) = td {
+    details {
+        summary { +"Show" }
+        pre { +json.take(MAX_JSON_SHOWN) }
+    }
+}
+
 internal val problemRoutes = listOf(
     get("/problems", Access.OFFICE) {
         val names = data.people().associate { it.id to it.name }
@@ -56,6 +61,10 @@ internal val problemRoutes = listOf(
         val phones = data.phones().associate { it.id to (names[it.person] ?: it.name) }
         session()
         Reply.Page("Problems") {
+            if (problems.isEmpty() && refused.isEmpty() && failed.isEmpty()) {
+                p("message") { +"No problems." }
+                return@Page
+            }
             h2 { +"To check" }
             listing(listOf("When", "Who", "What", "Problem", "Concerns", ""), problems, "No problems.") { (problem, what) ->
                 cell(time(problem.event.hubTimeMillis))
@@ -70,7 +79,7 @@ internal val problemRoutes = listOf(
                 cell(time(it.receivedMillis))
                 cell(phones[it.device] ?: "Unknown phone")
                 cell(it.reason.words())
-                td { pre { +it.json.take(MAX_JSON_SHOWN) } }
+                sent(it.json)
                 td { action("/refused/resolve", "Done", "id" to it.id.toString()) }
             }
             h2 { +"Records the hub could not store" }
@@ -83,7 +92,7 @@ internal val problemRoutes = listOf(
                 cell(phones[it.device] ?: "Unknown phone")
                 cell(it.tries.toString())
                 cell(it.error)
-                td { pre { +it.json.take(MAX_JSON_SHOWN) } }
+                sent(it.json)
                 td { action("/failed/retry", "Try again", "id" to it.id.toString()) }
                 td { action("/failed/resolve", "Done", "id" to it.id.toString()) }
             }

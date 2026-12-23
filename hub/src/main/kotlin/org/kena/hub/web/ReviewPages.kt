@@ -1,8 +1,6 @@
 package org.kena.hub.web
 
-import kotlinx.html.h2
-import kotlinx.html.p
-import kotlinx.html.td
+import kotlinx.html.*
 import org.kena.core.EventId
 import org.kena.core.IncidentState
 import org.kena.core.Payload
@@ -26,20 +24,32 @@ internal val reviewRoutes = listOf(
         Reply.Page("Level 5 incidents") {
             fun list(heading: String, lines: List<IncidentLine>) {
                 h2 { +heading }
-                listing(listOf("Date", "Learner", "Class", "Incident", "Teacher", "Note", "State", ""), lines, "None.") { line ->
+                listing(listOf("Date", "Learner", "Incident", "Teacher and note", "State", ""), lines, "None.") { line ->
                     cell(line.date.words())
-                    cell(line.learner?.listName ?: "Unknown learner")
-                    cell(line.className)
+                    td {
+                        +(line.learner?.listName ?: "Unknown learner")
+                        div("quiet") { +line.className }
+                    }
                     cell("${line.code} ${line.description}")
-                    cell(line.teacher)
-                    cell(line.note.orEmpty())
-                    cell(stateWords(line.state))
+                    td {
+                        +line.teacher
+                        line.note?.let { div("quiet") { +it } }
+                    }
+                    pillCell(
+                        stateWords(line.state),
+                        when (line.state) {
+                            IncidentState.CONFIRMED -> Tone.GOOD
+                            IncidentState.WAITING_FOR_PRINCIPAL -> Tone.WAIT
+                            IncidentState.REJECTED -> Tone.QUIET
+                        },
+                    )
                     td {
                         if (line.state != IncidentState.CONFIRMED) {
-                            action("/reviews/decide", "Accept", "incident" to line.eventId.value, "accepted" to "true")
+                            action("/reviews/decide", "Accept", "incident" to line.eventId.value, "accepted" to "true", style = "good")
+                            +" "
                         }
                         if (line.state != IncidentState.REJECTED) {
-                            action("/reviews/decide", "Reject", "incident" to line.eventId.value, "accepted" to "false")
+                            action("/reviews/decide", "Reject", "incident" to line.eventId.value, "accepted" to "false", style = "danger")
                         }
                     }
                 }

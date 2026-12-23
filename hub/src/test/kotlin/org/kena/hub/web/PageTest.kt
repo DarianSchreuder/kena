@@ -282,7 +282,7 @@ class PageTest : WebTest() {
         val path = "/packs/attendance?date=$DATE"
         val item = clerk.get(path).page.selectFirst("input[name=item]")!!.attr("value")
         val ticked = clerk.post("/packs/tick", "item" to item, "view" to "attendance", "date" to "$DATE")
-        assertEquals(path, ticked.location)
+        assertEquals(path, ticked.location!!.substringBefore('#'))
         assertTrue("Captured" in clerk.get(path).text)
         assertEquals(listOf(item), hub.captured().map { it.item })
 
@@ -290,7 +290,7 @@ class PageTest : WebTest() {
         hub.now = hub.at("2027-03-01T09:00")
         mark(clerkId, AttendanceStatus.PRESENT, "2027-03-01T09:00")
         val later = signedIn("clerk")
-        assertTrue("lines to fix in SA-SAMS" in later.get("/").text)
+        assertTrue("1 line to fix in SA-SAMS" in later.get("/").text)
         for (page in listOf("/packs/fixes", "/packs/attendance", "/packs/incidents")) {
             assertTrue("Remove the absence" in later.get(page).text, page)
         }
@@ -429,7 +429,7 @@ class PageTest : WebTest() {
         assertTrue(hub.refusedUploads().isEmpty())
 
         hub.failedList.add(org.kena.hub.data.FailedEvent(8, DeviceId("p"), "MadeUpError", hub.now, hub.now, 3, "{}", false))
-        assertTrue("1 records the hub could not store" in head.get("/").text)
+        assertTrue("1 record the hub could not store" in head.get("/").text)
         assertTrue("MadeUpError" in head.get("/problems").text)
         head.post("/failed/retry", "id" to "8")
         assertEquals(listOf<Long?>(8), hub.retried)

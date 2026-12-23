@@ -13,6 +13,7 @@ import kotlinx.html.FORM
 import kotlinx.html.FlowContent
 import kotlinx.html.button
 import kotlinx.html.hiddenInput
+import kotlinx.html.p
 import org.kena.core.Person
 import org.kena.core.PersonId
 import org.kena.core.Role
@@ -118,11 +119,19 @@ internal class Context(
         postForm(checkNotNull(session).csrf, action, files, classes, block)
 
     /** A button that posts some fixed values. */
-    fun FlowContent.action(path: String, label: String, vararg values: Pair<String, String>) =
+    fun FlowContent.action(path: String, label: String, vararg values: Pair<String, String>, style: String? = null) =
         post(path, classes = "inline") {
             values.forEach { (name, value) -> hiddenInput(name = name) { this.value = value } }
-            button { +label }
+            button(classes = style) { +label }
         }
+
+    /** As [action], for what cannot easily be undone: it first says what will happen. */
+    fun FlowContent.careful(
+        id: String, path: String, label: String, question: String, what: String, vararg values: Pair<String, String>,
+    ) = popup(id, label, question, "danger") {
+        p { +what }
+        action(path, label, *values, style = "main danger")
+    }
 
     fun path(name: String): String = pathParameters[name].orEmpty()
     fun query(name: String): String = query[name].orEmpty()
@@ -152,10 +161,17 @@ internal class Context(
         return date
     }
 
+    /** Only the hour if it was on [date] itself. */
+    fun timeOn(date: LocalDate, millis: Long): String {
+        val at = Instant.ofEpochMilli(millis).atZone(data.zone)
+        return if (at.toLocalDate() == date) HOUR.format(at) else time(millis)
+    }
+
     fun time(millis: Long): String = TIME.format(Instant.ofEpochMilli(millis).atZone(data.zone))
 }
 
 private val TIME = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.UK)
+private val HOUR = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)
 private val DATE = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.UK)
 
 internal fun LocalDate.words(): String = DATE.format(this)

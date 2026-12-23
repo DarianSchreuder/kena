@@ -1,11 +1,6 @@
 package org.kena.hub.web
 
-import kotlinx.html.details
-import kotlinx.html.h2
-import kotlinx.html.li
-import kotlinx.html.summary
-import kotlinx.html.td
-import kotlinx.html.ul
+import kotlinx.html.*
 import org.kena.core.Group
 import org.kena.core.GroupId
 import org.kena.core.GroupKind
@@ -13,26 +8,27 @@ import org.kena.hub.packs.bySurname
 import org.kena.hub.packs.listName
 import org.kena.hub.packs.registerClasses
 
+private val NUMBER = Regex("""\d+""")
+
 internal val groupRoutes = listOf(
     get("/groups", Access.OFFICE) {
         val learners = data.learners()
         val byId = learners.associateBy { it.id }
         val groups = data.groups()
         val classes = registerClasses(groups, learners)
-        val subjects = groups.filter { it.kind == GroupKind.SUBJECT }.sortedBy { it.name }
+        val subjects = groups.filter { it.kind == GroupKind.SUBJECT }.sortedWith(compareBy({ g -> NUMBER.find(g.name)?.value?.toIntOrNull() ?: 99 }, { g -> g.name }))
         session()
         Reply.Page("Groups") {
             fun list(heading: String, list: List<Group>, canChange: Boolean) {
                 h2 { +heading }
-                listing(listOf("Group", "Learners", "State", ""), list) { group ->
+                listing(listOf("Group", "Learners", "State", ""), list, look = "tiles cards") { group ->
                     cell(group.name)
                     td {
-                        details {
-                            summary { +"${group.members.size}" }
-                            ul { group.members.mapNotNull(byId::get).sortedWith(bySurname).forEach { li { +it.listName } } }
+                        popup("group-${groups.indexOf(group)}", "${group.members.size} learners", group.name, "link") {
+                            ol { group.members.mapNotNull(byId::get).sortedWith(bySurname).forEach { li { +it.listName } } }
                         }
                     }
-                    cell(if (group.active) "In use" else "Not in use")
+                    td { if (!group.active) pill("Not in use", Tone.QUIET) }
                     td {
                         if (canChange) {
                             action(
@@ -43,8 +39,8 @@ internal val groupRoutes = listOf(
                     }
                 }
             }
-            list("Register classes (from the import)", classes, canChange = false)
-            list("Subject groups", subjects, canChange = true)
+            list("Subject groups, made by teachers", subjects, canChange = true)
+            list("Register classes, from the import", classes, canChange = false)
         }
     },
 
