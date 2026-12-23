@@ -1,39 +1,27 @@
 package org.kena.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import org.kena.app.R
 import org.kena.app.data.Marked
 import org.kena.app.data.Setting
 import org.kena.app.data.timed
@@ -75,7 +63,10 @@ fun RegisterScreen(
     onBack: () -> Unit,
     onLinkCard: (String) -> Unit,
     onSetUpReader: () -> Unit,
+    onIncident: (LearnerId) -> Unit,
+    onProfile: (LearnerId) -> Unit,
 ) {
+    val notices = LocalNotices.current
     val app = LocalApp.current
     val scanner = LocalScanner.current
     val school = rememberSchool()
@@ -89,6 +80,7 @@ fun RegisterScreen(
     var notInGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var choices by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var submitting by rememberSaveable { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf(ALL) }
 
     LaunchedEffect(session) {
         val settings = app.db.settings()
@@ -138,58 +130,63 @@ fun RegisterScreen(
     }
     OnScan(::read)
 
-    val title = "${school.group(session.group)?.name ?: "Unknown group"} · ${sessionType(session.period)}"
-    Screen(title, onBack, scroll = false) {
-        banner?.let { shown -> ScanBanner(school, shown, onClose = { banner = null }, onLinkCard) }
-        ScanProblems(onSetUpReader)
-        val list: @Composable (Modifier) -> Unit = { modifier ->
-            LazyColumn(modifier) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(session.date.text())
-                        if (session.date != app.today()) {
-                            Text("This is an earlier day, not today.", color = MaterialTheme.colorScheme.error)
-                        }
-                        if (register.submitted) Text("Submitted. You can still correct marks.")
-                        Text(countsText(register), style = MaterialTheme.typography.titleSmall)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Switch(late, { late = it })
-                            Text("Mark scans as late")
-                        }
-                        OutlinedButton({ camera = !camera }) { Text(if (camera) "Stop camera" else "Scan with camera") }
-                    }
-                }
-                items(school.sorted(register.learners.keys), key = { it.value }) { learner ->
-                    val attendance = register.learners.getValue(learner)
-                    val status = attendance.status.text() + (attendance.reason?.let { "\n$it" } ?: "")
-                    LearnerRow(school, learner, { selected = learner.value }, trailing = status)
-                    HorizontalDivider()
-                }
-                item {
-                    if (!register.submitted) {
-                        Button(
-                            { submitting = true },
-                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            enabled = register.learners.isNotEmpty(),
-                        ) { Text("Submit register") }
-                    }
+    val shown = school.sorted(register.learners.filterValues { filter == ALL || it.status?.name.orEmpty() == filter }.keys)
+    val earlier = session.date != app.today()
+
+    Screen(
+        "${school.group(session.group)?.name ?: "Unknown group"} · ${sessionType(session.period)}",
+        onBack,
+        subtitle = session.date.text() + if (earlier) " (an earlier day)" else "",
+        scroll = false,
+        actions = { if (register.submitted) Pill("Submitted", LocalColors.current.good) },
+        dock = {
+            if (late) {
+                Text(
+                    "Cards you scan now are marked late",
+                    color = LocalColors.current.warning.strong,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DockToggle(camera, { camera = it }, if (camera) "Stop" else "Scan", R.drawable.ic_qr_code_scanner, null)
+                DockToggle(late, { late = it }, "Late", R.drawable.ic_schedule, LocalColors.current.warning)
+                if (!register.submitted) {
+                    MainButton("Submit register", { submitting = true }, Modifier.weight(1f), register.learners.isNotEmpty())
+                } else {
+                    MainButton("Done", onBack, Modifier.weight(1f))
                 }
             }
-        }
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            if (!camera) {
-                list(Modifier.fillMaxSize())
-            } else if (maxWidth > maxHeight) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    scanner.CameraPreview(Modifier.weight(2f).fillMaxHeight())
-                    list(Modifier.weight(3f))
-                }
-            } else {
-                val preview = maxHeight * 0.35f
-                Column {
-                    scanner.CameraPreview(Modifier.fillMaxWidth().height(preview))
-                    list(Modifier.weight(1f))
-                }
+        },
+    ) {
+        if (camera) scanner.CameraPreview(Modifier.fillMaxWidth().height(170.dp).clip(MaterialTheme.shapes.medium))
+        ScanProblems(onSetUpReader)
+        banner?.let { ScanBanner(school, it, onClose = { banner = null }, onLinkCard) }
+        Counts(register, filter) { filter = it }
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface),
+        ) {
+            if (shown.isEmpty()) item { Muted("Nobody here.", Modifier.padding(16.dp)) }
+            items(shown, key = { it.value }) { learner ->
+                val attendance = register.learners.getValue(learner)
+                MarkRow(
+                    school,
+                    learner,
+                    attendance.status,
+                    attendance.reason,
+                    // In a register class it would be the same under every name.
+                    showClass = school.group(session.group)?.registerClass != true || learner !in members,
+                    onOpen = { selected = learner.value },
+                    onMark = { status ->
+                        // A mark that is already there, or already submitted, is only changed on purpose.
+                        if (register.submitted || attendance.status == status || attendance.reason != null) {
+                            selected = learner.value
+                        } else {
+                            banner = null
+                            app.scope.launch { app.registers.mark(session, learner, status, null) }
+                        }
+                    },
+                )
+                HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
@@ -198,30 +195,37 @@ fun RegisterScreen(
         val attendance = register.learners[learner]
         var reason by rememberSaveable(learner.value) { mutableStateOf(own[learner]?.reason.orEmpty()) }
         Overlay({ selected = null }) {
-            LearnerRow(school, learner, {}, size = 96.dp)
-            Text("Now: ${attendance?.status.text()}")
-            OutlinedTextField(reason, { reason = it.take(200) }, Modifier.fillMaxWidth(), label = { Text("Reason (if any)") })
-            AttendanceStatus.entries.forEach { status ->
-                Button(
-                    {
-                        selected = null
-                        banner = null
-                        app.scope.launch { app.registers.mark(session, learner, status, reason) }
-                    },
-                    Modifier.fillMaxWidth(),
-                ) { Text("Mark ${status.text().lowercase()}") }
+            LearnerRow(school, learner, null, size = 64.dp) { Pill(attendance?.status.text(), attendance?.status.tone()) }
+            Field(reason, { reason = it.take(200) }, "Reason (if any)")
+            AttendanceStatus.entries.chunked(2).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pair.forEach { status ->
+                        StatusButton(status, attendance?.status == status, Modifier.weight(1f)) {
+                            selected = null
+                            banner = null
+                            app.scope.launch { app.registers.mark(session, learner, status, reason) }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondButton("Incident", {
+                    selected = null
+                    onIncident(learner)
+                }, Modifier.weight(1f), icon = R.drawable.ic_flag)
+                SecondButton("Profile", {
+                    selected = null
+                    onProfile(learner)
+                }, Modifier.weight(1f), icon = R.drawable.ic_person)
             }
             if (learner in own) {
-                OutlinedButton(
-                    {
-                        selected = null
-                        banner = null
-                        app.scope.launch { app.registers.withdraw(session, learner) }
-                    },
-                    Modifier.fillMaxWidth(),
-                ) { Text("Take back this mark") }
+                SecondButton("Take back this mark", {
+                    selected = null
+                    banner = null
+                    app.scope.launch { app.registers.withdraw(session, learner) }
+                }, icon = R.drawable.ic_undo, danger = true)
             }
-            TextButton({ selected = null }) { Text("Close") }
         }
     }
 
@@ -239,59 +243,161 @@ fun RegisterScreen(
 
     notInGroup?.let(::LearnerId)?.let { learner ->
         Overlay({ notInGroup = null }) {
-            Text("Not in this group", style = MaterialTheme.typography.titleMedium)
-            LearnerRow(school, learner, {}, size = 96.dp)
-            Text("Mark this learner on this register anyway?")
-            Button(
-                {
-                    notInGroup = null
-                    app.scope.launch { scanned(learner) }
-                },
-                Modifier.fillMaxWidth(),
-            ) { Text("Mark anyway") }
-            OutlinedButton({ notInGroup = null }, Modifier.fillMaxWidth()) { Text("Do not mark") }
+            Text("Not in this group", style = MaterialTheme.typography.titleLarge)
+            LearnerRow(school, learner, null, size = 88.dp)
+            Text("Mark this learner on this register anyway?", style = MaterialTheme.typography.bodyMedium)
+            MainButton("Mark anyway", {
+                notInGroup = null
+                app.scope.launch { scanned(learner) }
+            })
+            SecondButton("Do not mark", { notInGroup = null })
         }
     }
 
     if (submitting) {
         val unmarked = school.sorted(register.learners.filterValues { it.status == null }.keys)
-        Overlay({ submitting = false }) {
-            Text("Submit register?", style = MaterialTheme.typography.titleMedium)
+        Overlay({ submitting = false }, dock = {
+            MainButton("Submit", {
+                submitting = false
+                banner = null
+                app.scope.launch { app.registers.submit(session, members) }
+                notices.show("Register submitted")
+            })
+            SecondButton("Not yet", { submitting = false })
+        }) {
+            Text("Submit register?", style = MaterialTheme.typography.titleLarge)
+            MarksBar(register)
             if (unmarked.isEmpty()) {
-                Text("Everyone has a mark.")
+                Note("Everyone has a mark.", LocalColors.current.good, R.drawable.ic_check)
             } else {
-                Text("${unmarked.size} without a mark will be recorded as absent:")
-                unmarked.forEach { Text(school.name(it)) }
+                Note("${unmarked.size} without a mark will be recorded as absent:", LocalColors.current.warning)
+                // Two columns, so that a whole class can be checked at a glance.
+                unmarked.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        pair.forEach { Text(school.name(it), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium) }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
             }
-            Button(
-                {
-                    submitting = false
-                    banner = null
-                    app.scope.launch { app.registers.submit(session, members) }
-                },
-                Modifier.fillMaxWidth(),
-            ) { Text("Submit") }
-            OutlinedButton({ submitting = false }, Modifier.fillMaxWidth()) { Text("Not yet") }
+        }
+    }
+}
+
+private const val ALL = "ALL"
+
+/** How many of each mark, which are also the ways to filter the list. Pressing one again shows everyone. */
+@Composable
+private fun Counts(register: Register, filter: String, onFilter: (String) -> Unit) {
+    val counts = register.learners.values.groupingBy { it.status }.eachCount()
+    val kinds = (if (register.submitted) emptyList() else listOf<AttendanceStatus?>(null)) + AttendanceStatus.entries
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        MarksBar(register)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            kinds.forEach { status ->
+                val name = status?.name.orEmpty()
+                val on = filter == name
+                val tone = status.tone()
+                Column(
+                    Modifier.weight(1f).clip(MaterialTheme.shapes.small)
+                        .background(if (on) tone.soft else MaterialTheme.colorScheme.surface)
+                        .border(1.dp, if (on) tone.strong else MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
+                        .selectable(on, role = Role.Tab) { onFilter(if (on) ALL else name) }.padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("${counts[status] ?: 0}", color = tone.strong, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (status == null) "To do" else status.text(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A learner with the three usual marks next to the name. Pressing the name opens the rest. */
+@Composable
+private fun MarkRow(
+    school: School,
+    learner: LearnerId,
+    status: AttendanceStatus?,
+    reason: String?,
+    showClass: Boolean,
+    onOpen: () -> Unit,
+    onMark: (AttendanceStatus) -> Unit,
+) {
+    val detail = listOfNotNull(status?.text()?.takeIf { status == AttendanceStatus.EXCUSED || reason != null }, reason)
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            LearnerRow(school, learner, onOpen, size = 40.dp, detail = detail.joinToString(": ").ifEmpty { if (showClass) null else "" })
+        }
+        listOf(AttendanceStatus.PRESENT, AttendanceStatus.LATE, AttendanceStatus.ABSENT).forEach { option ->
+            val on = option == status
+            val tone = option.tone()
+            Box(
+                Modifier.size(44.dp, 48.dp).selectable(on, role = Role.RadioButton) { onMark(option) }
+                    .semantics { contentDescription = "Mark ${school.name(learner)} ${option.text().lowercase()}" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).background(if (on) tone.strong else Color.Transparent)
+                        .border(1.dp, if (on) tone.strong else MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        option.text().take(1),
+                        color = if (on) tone.onStrong else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun ScanBanner(school: School, banner: Banner, onClose: () -> Unit, onLinkCard: (String) -> Unit) {
-    Card(
-        Modifier.fillMaxWidth().clickable(onClick = onClose),
-        colors = CardDefaults.cardColors(
-            containerColor = if (banner.failed) MaterialTheme.colorScheme.errorContainer
-            else MaterialTheme.colorScheme.primaryContainer,
-        ),
+private fun StatusButton(status: AttendanceStatus, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val tone = status.tone()
+    Box(
+        modifier.height(52.dp).clip(MaterialTheme.shapes.medium).background(if (on) tone.strong else tone.soft)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(status.text(), color = if (on) tone.onStrong else tone.strong, style = MaterialTheme.typography.titleSmall) }
+}
+
+/** A switch the size of a button, for the row at the bottom. */
+@Composable
+private fun DockToggle(on: Boolean, onChange: (Boolean) -> Unit, text: String, icon: Int, tone: Tone?) {
+    val strong = tone?.strong ?: MaterialTheme.colorScheme.primary
+    val content = if (on) tone?.onStrong ?: MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+    Column(
+        Modifier.size(62.dp, 54.dp).clip(MaterialTheme.shapes.medium)
+            .background(if (on) strong else MaterialTheme.colorScheme.surface)
+            .border(1.dp, if (on) strong else MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+            .toggleable(on, role = Role.Switch, onValueChange = onChange),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            banner.learner?.let { Photo(it, school.name(it), 112.dp) }
-            Column {
-                banner.learner?.let { Text(school.name(it), style = MaterialTheme.typography.headlineSmall) }
-                Text(banner.text, style = MaterialTheme.typography.titleMedium)
-                banner.unknownCard?.let { card -> OutlinedButton({ onLinkCard(card) }) { Text("Link this card") } }
-            }
+        Glyph(icon, tint = content, size = 22.dp)
+        Text(text, color = content, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun ScanBanner(school: School, banner: Banner, onClose: () -> Unit, onLinkCard: (String) -> Unit) {
+    val tone = if (banner.failed) LocalColors.current.bad else LocalColors.current.good
+    Row(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(tone.soft).clickable(onClick = onClose).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        banner.learner?.let { Photo(it, school.name(it), 72.dp) } ?: Glyph(R.drawable.ic_warning, tint = tone.strong)
+        Column(Modifier.weight(1f)) {
+            banner.learner?.let { Text(school.name(it), style = MaterialTheme.typography.titleLarge) }
+            Text(banner.text, color = tone.strong, style = MaterialTheme.typography.titleSmall)
         }
+        banner.unknownCard?.let { card -> TextButton({ onLinkCard(card) }) { Text("Link this card") } }
     }
 }

@@ -43,6 +43,10 @@ data class Grouping(
     val members: List<LearnerId>,
 )
 
+/** Classes first, and 8A before 10A. */
+fun List<Grouping>.inOrder(): List<Grouping> =
+    sortedWith(compareBy({ !it.registerClass }, { it.name.takeWhile(Char::isDigit).toIntOrNull() ?: 99 }, { it.name }))
+
 /** The downloaded school records, as the screens need them. */
 data class School(
     val learners: Map<LearnerId, Pupil> = emptyMap(),

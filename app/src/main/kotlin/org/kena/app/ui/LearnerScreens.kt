@@ -1,41 +1,26 @@
 package org.kena.app.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import org.kena.app.R
 import org.kena.app.data.PhotoRow
 import org.kena.app.data.allowedToReplace
 import org.kena.app.data.timed
 import org.kena.app.data.toPerson
 import org.kena.core.CardId
 import org.kena.core.EventId
+import org.kena.core.IncidentCode
 import org.kena.core.IncidentKind
 import org.kena.core.IncidentResult
 import org.kena.core.LearnerId
@@ -52,10 +37,18 @@ import org.kena.core.current
 
 /** Finding a learner by name, class, number or card. [onPick] says what happens next. */
 @Composable
-fun FindLearnerScreen(title: String, onBack: () -> Unit, onSetUpReader: () -> Unit, onPick: (LearnerId) -> Unit) {
+fun FindLearnerScreen(
+    title: String,
+    subtitle: String?,
+    tab: Tab?,
+    onBack: (() -> Unit)?,
+    onSetUpReader: () -> Unit,
+    onPick: (LearnerId) -> Unit,
+) {
     val scanner = LocalScanner.current
     val school = rememberSchool() ?: return
     var search by rememberSaveable { mutableStateOf("") }
+    var group by rememberSaveable { mutableStateOf<String?>(null) }
     var camera by rememberSaveable { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var choices by rememberSaveable { mutableStateOf<List<String>?>(null) }
@@ -70,17 +63,42 @@ fun FindLearnerScreen(title: String, onBack: () -> Unit, onSetUpReader: () -> Un
         }
     }
 
-    Screen(title, onBack, scroll = false) {
-        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("Name or class") }, singleLine = true)
-        OutlinedButton({ camera = !camera }) { Text(if (camera) "Stop camera" else "Scan with camera") }
-        if (camera) scanner.CameraPreview(Modifier.widthIn(max = 240.dp).fillMaxWidth().aspectRatio(1.5f))
+    val groups = school.groups.filter { it.active }.inOrder()
+    val within = groups.find { it.id.value == group }
+    val found = school.search(search).filter { within == null || it.id in within.members }
+
+    Screen(title, onBack, subtitle, tab, scroll = false, actions = {
+        Dropdown(
+            "Class or group",
+            within,
+            listOf<Grouping?>(null) + groups,
+            { it?.name ?: "All classes" },
+            { group = it?.id?.value },
+            small = true,
+        )
+    }) {
+        SearchBox(search, { search = it }, if (within == null) "Name or number" else "Search in ${within.name}", camera) { camera = !camera }
+        if (camera) scanner.CameraPreview(Modifier.fillMaxWidth().height(170.dp).clip(MaterialTheme.shapes.medium))
         ScanProblems(onSetUpReader)
-        if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error)
-        if (school.learners.isEmpty()) Text("No learners yet. Sync with the hub first.")
-        LazyColumn(Modifier.weight(1f)) {
-            items(school.search(search), key = { it.id.value }) { pupil ->
-                LearnerRow(school, pupil.id, { onPick(pupil.id) })
-                HorizontalDivider()
+        if (message.isNotEmpty()) Note(message, LocalColors.current.bad)
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface),
+        ) {
+            if (found.isEmpty()) {
+                item {
+                    Muted(
+                        if (school.learners.isEmpty()) "No learners yet. Sync with the hub first." else "Nobody found. Check the spelling or the class.",
+                        Modifier.padding(16.dp),
+                    )
+                }
+            }
+            items(found, key = { it.id.value }) { pupil ->
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    LearnerRow(school, pupil.id, { onPick(pupil.id) }) {
+                        Glyph(R.drawable.ic_chevron_right, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(start = 66.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
@@ -130,65 +148,99 @@ fun ProfileScreen(
     var takingPhoto by rememberSaveable { mutableStateOf(false) }
     var blocking by rememberSaveable { mutableStateOf<String?>(null) }
     var withdrawing by rememberSaveable { mutableStateOf<String?>(null) }
+    var part by rememberSaveable { mutableStateOf("Today") }
     val pupil = school.learners[learner]
     val name = school.name(learner)
     val incidents = history.incidents(school, learner)
+    val cards = school.cards.filter { it.learner == learner }
     val today = history.events.current()
         .mapNotNull { it.event.payload as? Payload.Attendance }
         .filter { it.learner == learner && it.session.date == app.today() }
 
-    Screen(name, onBack) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Photo(learner, name, 128.dp)
-            Column {
-                school.classOf(learner)?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
-                pupil?.let { Text("Grade ${it.grade}") }
-                if (pupil?.active == false) Text("No longer at the school")
-            }
-        }
-        OutlinedButton({ takingPhoto = true }) { Text("Take photo") }
-        Button({ onIncident(null) }, Modifier.fillMaxWidth()) { Text("Log incident") }
-
-        Text("Today, as you marked it", style = MaterialTheme.typography.titleMedium)
-        if (today.isEmpty()) Text("Not recorded")
-        today.forEach { mark ->
-            val where = school.group(mark.session.group)?.name.orEmpty()
-            Text("${sessionType(mark.session.period)} $where: ${mark.status.text()}")
-        }
-
-        Text("Cards", style = MaterialTheme.typography.titleMedium)
-        val cards = school.cards.filter { it.learner == learner }
-        if (cards.isEmpty()) Text("No cards yet.")
-        cards.forEach { card ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(card.kindText() + if (card.active) "" else " (blocked)", Modifier.weight(1f))
-                if (card.active) TextButton({ blocking = card.card.text }) { Text("Block") }
-            }
-        }
-        OutlinedButton(onLinkCard, Modifier.fillMaxWidth()) { Text("Link a card") }
-
-        Text("Incidents you recorded", style = MaterialTheme.typography.titleMedium)
-        if (incidents.isEmpty()) Text("None.")
-        incidents.forEach { result ->
-            val event = result.event.event
-            val code = school.code(result.incident.code)
-            HorizontalDivider()
-            Text(code?.text() ?: result.incident.code)
-            Text(listOfNotNull(result.incident.place, result.incident.note, result.state.text()).joinToString(" · "))
-            val mayWithdraw = allowedToReplace(event, Payload.Withdrawn("-"), history.author, school.codes)
-            Row {
-                if (allowedToReplace(event, result.incident, history.author, school.codes)) {
-                    TextButton({ onIncident(event.id) }) { Text("Correct") }
+    Screen("Learner", onBack, dock = { MainButton("Log incident", { onIncident(null) }, icon = R.drawable.ic_flag) }) {
+        Panel {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Photo(learner, name, 84.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(name, style = MaterialTheme.typography.titleLarge)
+                    Muted(listOfNotNull(school.classOf(learner), pupil?.let { "Grade ${it.grade}" }).joinToString(" · "))
+                    pupil?.let { Muted("Number ${it.number}") }
+                    if (pupil?.active == false) Pill("No longer at the school", LocalColors.current.bad)
                 }
-                if (mayWithdraw) TextButton({ withdrawing = event.id.value }) { Text("Withdraw") }
             }
-            if (!mayWithdraw) Text("Only the principal can withdraw a level 5 incident.")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondButton("Take photo", { takingPhoto = true }, Modifier.weight(1f), icon = R.drawable.ic_photo_camera)
+                SecondButton("Link a card", onLinkCard, Modifier.weight(1f), icon = R.drawable.ic_credit_card)
+            }
+        }
+        Segments(
+            listOf("Today", "Incidents", "Cards"),
+            part,
+            {
+                when (it) {
+                    "Incidents" -> "Incidents (${incidents.size})"
+                    "Cards" -> "Cards (${cards.size})"
+                    else -> it
+                }
+            },
+            { part = it },
+        )
+        when (part) {
+            "Today" -> Panel {
+                if (today.isEmpty()) Muted("You have not marked this learner today.")
+                today.forEach { mark ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(sessionType(mark.session.period), style = MaterialTheme.typography.titleSmall)
+                            Muted(school.group(mark.session.group)?.name.orEmpty())
+                        }
+                        Pill(mark.status.text(), mark.status.tone())
+                    }
+                }
+            }
+            "Cards" -> Panel(gap = 4.dp) {
+                if (cards.isEmpty()) Muted("No cards yet.")
+                cards.forEach { card ->
+                    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(card.kindText(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        if (card.active) {
+                            TextButton({ blocking = card.card.text }) { Text("Block", color = MaterialTheme.colorScheme.error) }
+                        } else {
+                            Pill("Blocked", LocalColors.current.bad)
+                        }
+                    }
+                }
+            }
+            else -> {
+                if (incidents.isEmpty()) Panel { Muted("You have not recorded any for this learner.") }
+                incidents.forEach { result ->
+                    val event = result.event.event
+                    val code = school.code(result.incident.code)
+                    val mayWithdraw = allowedToReplace(event, Payload.Withdrawn("-"), history.author, school.codes)
+                    Panel(gap = 4.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(code?.description ?: result.incident.code, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            CodePill(code)
+                        }
+                        Muted(listOfNotNull(result.incident.place, result.incident.note, result.state.text()).joinToString(" · "))
+                        Row {
+                            if (allowedToReplace(event, result.incident, history.author, school.codes)) {
+                                TextButton({ onIncident(event.id) }) { Text("Correct") }
+                            }
+                            if (mayWithdraw) {
+                                TextButton({ withdrawing = event.id.value }) { Text("Withdraw", color = MaterialTheme.colorScheme.error) }
+                            }
+                        }
+                        if (!mayWithdraw) Muted("Only the principal can withdraw a level 5 incident.")
+                    }
+                }
+            }
         }
     }
 
     if (takingPhoto) {
         Overlay({ takingPhoto = false }) {
-            Text("Photo of $name", style = MaterialTheme.typography.titleMedium)
+            Text("Photo of $name", style = MaterialTheme.typography.titleLarge)
             scanner.PhotoCamera(Modifier.fillMaxWidth().aspectRatio(0.8f)) { jpeg ->
                 takingPhoto = false
                 app.scope.launch {
@@ -196,7 +248,7 @@ fun ProfileScreen(
                     app.sendSoon()
                 }
             }
-            TextButton({ takingPhoto = false }) { Text("Cancel") }
+            SecondButton("Cancel", { takingPhoto = false })
         }
     }
 
@@ -227,23 +279,49 @@ fun ProfileScreen(
     }
 }
 
-/** A new incident, or a correction of the one named [correcting]. */
 @Composable
-fun IncidentScreen(learner: LearnerId, person: String, correcting: EventId?, onBack: () -> Unit, onSaved: () -> Unit) {
+private fun CodePill(code: IncidentCode?) {
+    val level = code?.level
+    val colors = LocalColors.current
+    when {
+        code == null -> Unit
+        level == null -> Pill("Merit", colors.good)
+        else -> Pill("Level $level", if (level >= 4) colors.bad else colors.warning)
+    }
+}
+
+/** Usual places, to save typing. Anything else can still be typed. */
+private val places = listOf("Classroom", "Corridor", "Playground", "Sports field", "Toilets", "School gate", "Bus or taxi")
+
+/** A new incident, or a correction of the one named [correcting]. [kind] is what was pressed to get here. */
+@Composable
+fun IncidentScreen(
+    learner: LearnerId,
+    person: String,
+    correcting: EventId?,
+    kind: IncidentKind?,
+    onBack: () -> Unit,
+    onSaved: () -> Unit,
+) {
     val app = LocalApp.current
+    val notices = LocalNotices.current
     val school = rememberSchool() ?: return
     val history = rememberHistory(person, learner) ?: return
     val original = correcting?.let { id -> history.incidents(school, learner).find { it.event.event.id == id } }
     var code by rememberSaveable { mutableStateOf<String?>(null) }
+    var merit by rememberSaveable { mutableStateOf(kind == IncidentKind.MERIT) }
     var note by rememberSaveable { mutableStateOf("") }
     var place by rememberSaveable { mutableStateOf("") }
     var started by rememberSaveable { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var placing by remember { mutableStateOf(false) }
     var confirming by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
 
     LaunchedEffect(original != null) {
         if (original != null && !started) {
             code = original.incident.code
+            merit = original.incident.level == null
             note = original.incident.note.orEmpty()
             place = original.incident.place.orEmpty()
             started = true
@@ -256,49 +334,104 @@ fun IncidentScreen(learner: LearnerId, person: String, correcting: EventId?, onB
     }
     val allowed = incident != null &&
         (correcting == null || original != null && allowedToReplace(original.event.event, incident, history.author, school.codes))
+    val options = school.codes.filter { it.active && (it.level == null) == merit }.sortedWith(compareBy({ it.level }, { it.code }))
 
-    Screen(if (correcting == null) "Log incident" else "Correct incident", onBack) {
-        LearnerRow(school, learner, {}, size = 96.dp)
-        if (school.codes.none { it.active }) Text("No incident codes yet. Sync with the hub first.")
-        school.codes.filter { it.active }
-            .sortedWith(compareBy({ it.kind != IncidentKind.MERIT }, { it.level }, { it.code }))
-            .groupBy { if (it.level == null) "Merits" else "Misconduct, level ${it.level}" }
-            .forEach { (heading, codes) ->
-                Text(heading, style = MaterialTheme.typography.titleMedium)
-                codes.forEach { option ->
-                    Row(
-                        Modifier.fillMaxWidth().selectable(code == option.code) { code = option.code },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(code == option.code, null)
-                        Text("${option.code} · ${option.description}", Modifier.padding(8.dp))
-                    }
+    fun save() {
+        if (incident == null) return
+        confirming = false
+        saving = true
+        app.scope.launch {
+            app.recorder.record(incident, correcting)
+            notices.show("Saved for ${school.name(learner)}")
+            onSaved()
+        }
+    }
+
+    Screen(
+        if (correcting == null) "Log incident" else "Correct incident",
+        onBack,
+        dock = {
+            MainButton(
+                if (merit) "Save merit" else "Save misconduct",
+                // A merit is saved at once. Misconduct is worth one more look.
+                { if (merit && correcting == null) save() else confirming = true },
+                enabled = allowed && !saving,
+                icon = R.drawable.ic_check,
+            )
+        },
+    ) {
+        Panel(padding = 10.dp) { LearnerRow(school, learner, null, size = 52.dp) }
+        Segments(listOf(true, false), merit, { if (it) "Merit" else "Misconduct" }, {
+            if (merit != it) code = null
+            merit = it
+        })
+        if (school.codes.none { it.active }) Note("No incident codes yet. Sync with the hub first.", LocalColors.current.warning)
+        ChoiceField(
+            "What happened?",
+            chosen?.let { it.description + (it.level?.let { level -> " (level $level)" } ?: "") },
+            { choosing = true },
+            hint = if (merit) "Choose a merit" else "Choose what was done",
+            icon = if (merit) R.drawable.ic_star else R.drawable.ic_flag,
+        )
+        if (chosen?.level == 5) Note("Level 5: it waits for the principal to confirm it.", LocalColors.current.warning)
+        if (incident != null && !allowed) Note("Only the principal can change a level 5 incident to a lower one.", LocalColors.current.bad)
+        Box {
+            Field(place, { place = it.take(100) }, "Where? (if you like)", icon = R.drawable.ic_location_on, trailing = {
+                IconButton({ placing = true }) { Glyph(R.drawable.ic_expand_more, "Usual places") }
+            })
+            DropdownMenu(placing, { placing = false }) {
+                places.forEach {
+                    DropdownMenuItem({ Text(it) }, {
+                        place = it
+                        placing = false
+                    })
                 }
             }
-        OutlinedTextField(note, { note = it.take(500) }, Modifier.fillMaxWidth(), label = { Text("Note (if any)") })
-        OutlinedTextField(place, { place = it.take(100) }, Modifier.fillMaxWidth(), label = { Text("Place (if any)") })
-        if (incident != null && !allowed) {
-            Text("Only the principal can change a level 5 incident to a lower one.", color = MaterialTheme.colorScheme.error)
         }
-        Button({ confirming = true }, Modifier.fillMaxWidth(), enabled = allowed && !saving) { Text("Check and save") }
+        Field(note, { note = it.take(500) }, "Note (if you like)", singleLine = false, icon = R.drawable.ic_edit)
+    }
+
+    if (choosing) ChooseCode(options, code, { choosing = false }) {
+        code = it.code
+        choosing = false
     }
 
     if (confirming && incident != null) {
-        val waits = if (chosen.level == 5) "\n\nLevel 5: it waits for the principal to confirm it." else ""
-        Confirm(
-            "Save this incident?",
-            "${school.name(learner)}\n${chosen.text()}$waits",
-            "Save incident",
-            onYes = {
-                confirming = false
-                saving = true
-                app.scope.launch {
-                    app.recorder.record(incident, correcting)
-                    onSaved()
+        Overlay({ confirming = false }) {
+            Text("Save this incident?", style = MaterialTheme.typography.titleLarge)
+            LearnerRow(school, learner, null, size = 64.dp) { CodePill(chosen) }
+            Text(chosen.description, style = MaterialTheme.typography.titleMedium)
+            if (chosen.level == 5) Muted("Level 5: it waits for the principal to confirm it.")
+            MainButton("Save", ::save)
+            SecondButton("Go back", { confirming = false })
+        }
+    }
+}
+
+/** The codes of the school, under their levels, with a search when there are many. */
+@Composable
+private fun ChooseCode(options: List<IncidentCode>, chosen: String?, onClose: () -> Unit, onChoose: (IncidentCode) -> Unit) {
+    var search by rememberSaveable { mutableStateOf("") }
+    Overlay(onClose) {
+        Text("What happened?", style = MaterialTheme.typography.titleLarge)
+        if (options.size > 8) SearchBox(search, { search = it }, "Search", camera = false, onCamera = null)
+        Column {
+            options.filter { "${it.code} ${it.description}".contains(search.trim(), ignoreCase = true) }.forEachIndexed { i, option ->
+                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    Modifier.fillMaxWidth().clickable { onChoose(option) }.heightIn(min = 54.dp).padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(option.description, style = MaterialTheme.typography.titleSmall)
+                        Muted(option.code)
+                    }
+                    CodePill(option)
+                    if (option.code == chosen) Glyph(R.drawable.ic_check)
                 }
-            },
-            onNo = { confirming = false },
-        )
+            }
+        }
     }
 }
 
@@ -322,6 +455,7 @@ fun linkMessage(school: School, card: CardId, learner: LearnerId): Pair<LinkChec
 fun LinkCardScreen(learner: LearnerId, firstCard: String?, onBack: () -> Unit, onSetUpReader: () -> Unit) {
     val app = LocalApp.current
     val scanner = LocalScanner.current
+    val notices = LocalNotices.current
     val school = rememberSchool() ?: return
     var cards by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var message by rememberSaveable { mutableStateOf("") }
@@ -346,35 +480,37 @@ fun LinkCardScreen(learner: LearnerId, firstCard: String?, onBack: () -> Unit, o
         started = true
     }
 
-    Screen("Link a card", onBack) {
-        LearnerRow(school, learner, {}, size = 96.dp)
-        Text("Scan the cards to link: the QR code, and the chip if there is one. Then save.")
-        OutlinedButton({ camera = !camera }) { Text(if (camera) "Stop camera" else "Scan with camera") }
-        if (camera) scanner.CameraPreview(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(1.5f))
+    fun save() {
+        // Checked again, as a download may have brought another owner meanwhile.
+        val parsed = cards.map(CardId::parse)
+        val taken = parsed.firstOrNull { school.directory.checkLink(it, learner) is LinkCheck.Taken }
+        if (taken != null) {
+            message = linkMessage(school, taken, learner).second
+            cards = cards - taken.text
+        } else {
+            app.scope.launch { app.recorder.record(Payload.CardLinked(learner, parsed)) }
+            notices.show("Card linked")
+            onBack()
+        }
+    }
+
+    Screen("Link a card", onBack, dock = { MainButton("Save", ::save, enabled = cards.isNotEmpty(), icon = R.drawable.ic_check) }) {
+        Panel(padding = 10.dp) { LearnerRow(school, learner, null, size = 52.dp) }
+        Muted("Scan the cards to link: the QR code, and the chip if there is one. Then save.")
+        if (camera) scanner.CameraPreview(Modifier.fillMaxWidth().height(200.dp).clip(MaterialTheme.shapes.medium))
+        SecondButton(if (camera) "Stop camera" else "Scan with camera", { camera = !camera }, icon = R.drawable.ic_qr_code_scanner)
         ScanProblems(onSetUpReader)
-        if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.titleMedium)
-        cards.forEach { text ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(LinkedCard(CardId.parse(text), learner).kindText(), Modifier.weight(1f))
-                TextButton({ cards = cards - text }) { Text("Remove") }
+        if (message.isNotEmpty()) Note(message, LocalColors.current.neutral, R.drawable.ic_credit_card)
+        if (cards.isNotEmpty()) {
+            Panel(gap = 0.dp) {
+                cards.forEach { text ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(LinkedCard(CardId.parse(text), learner).kindText(), Modifier.weight(1f))
+                        TextButton({ cards = cards - text }) { Text("Remove") }
+                    }
+                }
             }
         }
-        Button(
-            {
-                // Checked again, as a download may have brought another owner meanwhile.
-                val parsed = cards.map(CardId::parse)
-                val taken = parsed.firstOrNull { school.directory.checkLink(it, learner) is LinkCheck.Taken }
-                if (taken != null) {
-                    message = linkMessage(school, taken, learner).second
-                    cards = cards - taken.text
-                } else {
-                    app.scope.launch { app.recorder.record(Payload.CardLinked(learner, parsed)) }
-                    onBack()
-                }
-            },
-            Modifier.fillMaxWidth(),
-            enabled = cards.isNotEmpty(),
-        ) { Text("Save") }
     }
 
     lookalike?.let { text ->

@@ -29,10 +29,9 @@ internal fun ReaderSetupScreen(
     onCancel: () -> Unit,
 ) {
     Column(
-        modifier.verticalScroll(rememberScrollState()).padding(24.dp),
+        modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Set up a card reader", style = MaterialTheme.typography.headlineSmall)
         if (state.isQrScanner) {
             Text("This reader scans QR codes. It is ready to use and needs no setting up.")
             Button(onClick = onCancel) { Text("Done") }
